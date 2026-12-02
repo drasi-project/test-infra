@@ -118,6 +118,37 @@ to the server's working directory; the driver runs the server from `WORK_DIR`
 and pre-creates `./data` (and the RocksDB index dir) so nothing lands in the
 source tree.
 
+## Server metrics (issue #107)
+
+Every base yaml turns on Drasi Server telemetry. `drasi_server.empty.yaml` uses
+the `basic` profile and the three persistence yamls use `persistence`; all
+expose Prometheus `/metrics` on the admin port, with process CPU and memory.
+
+The driver scrapes it every 2 s from server launch to shutdown, and also
+through a `CRASH_INJECT=drain` restart. It writes
+`$ARTIFACTS_DIR/server_metrics/`, which holds:
+- the raw samples
+- the driver's events (server start, load start/end, crash, restart)
+- labels: scenario, variant, config, drasi-server / drasi-core / test-infra commits, runner
+- `summary.json`, with the load window's peak and average memory, average CPU
+  in cores, and per-series histogram quantiles, counter increases and gauge
+  peaks
+
+The folder is written even when the run fails. Collection never changes the
+run's outcome.
+
+| Env var | Default | Meaning |
+| --- | --- | --- |
+| `SERVER_TELEMETRY` | `on` | `off` removes the telemetry block and scrapes nothing |
+| `METRICS_SCRAPE_INTERVAL_SECS` | `2` | Seconds between scrapes |
+| `METRICS_ENDPOINT` | `http://127.0.0.1:$DRASI_ADMIN_PORT/metrics` | Scrape URL |
+| `DRASI_SERVER_DIR` / `DRASI_CORE_DIR` | checkout holding `DRASI_SERVER_BIN` / `../drasi-core` next to it | Checkouts whose commits label the run |
+
+A drasi-server without telemetry support rejects the `telemetry:` block at
+startup; run it with `SERVER_TELEMETRY=off`. File formats, the summary fields
+and how to re-summarize a downloaded artifact are in
+[examples/server_metrics/README.md](../../server_metrics/README.md).
+
 
 
 ## Large-bootstrap presets (issue #78)
@@ -235,6 +266,10 @@ export WORK_DIR="$PWD/.local_run/work"
 
 ./run_dynamic.sh
 ```
+
+A released binary that predates telemetry support rejects the base yaml's
+`telemetry:` block; add `SERVER_TELEMETRY=off` for those (see
+[Server metrics](#server-metrics-issue-107)).
 
 On CI/Linux the driver downloads `drasi-server-x86_64-linux-gnu` automatically
 (override with `DRASI_SERVER_VERSION` / `DRASI_TARGET`).

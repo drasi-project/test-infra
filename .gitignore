@@ -22,5 +22,9 @@ __pycache__
 # Local-runner scratch dirs produced by examples/*/local/*/run_test*.sh
 # (downloaded drasi-server binary + plugins, ad-hoc artifacts)
 .local_run/
+# Scratch (WORK_DIR) and output (ARTIFACTS_DIR) dirs of the example drivers
+# (run_dynamic.sh, run_test_ci.sh, ...), at any depth under examples/.
+e2e-test-framework/examples/**/.ci_work/
+e2e-test-framework/examples/**/ci_artifacts/
 # Throughput investigation scratch harness.
 e2e-test-framework/examples/building_comfort/local/perf_sweep/

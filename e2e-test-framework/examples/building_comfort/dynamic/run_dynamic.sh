@@ -125,6 +125,17 @@
 #                         confirmed CI SHA. Until pinned (table or env), the run
 #                         stays in compute-and-report mode (missing_baseline=Warn)
 #                         so it never fails on an unconfirmed baseline.
+#   SERVER_TELEMETRY      on|off (on). on keeps the base yaml's telemetry block
+#                         and scrapes Drasi Server's Prometheus /metrics for the
+#                         whole run into $ARTIFACTS_DIR/server_metrics/ (raw
+#                         samples, driver events, labels and summary.json, see
+#                         examples/server_metrics/README.md); off removes the
+#                         block and scrapes nothing.
+#   METRICS_ENDPOINT      scrape URL (http://127.0.0.1:$DRASI_ADMIN_PORT/metrics)
+#   METRICS_SCRAPE_INTERVAL_SECS  seconds between scrapes (2)
+#   DRASI_SERVER_DIR / DRASI_CORE_DIR  drasi-server / drasi-core checkouts whose
+#                         commits label the metrics (default: the checkout that
+#                         holds DRASI_SERVER_BIN, and ../drasi-core next to it)
 #   ARTIFACTS_DIR / WORK_DIR  outputs / scratch
 
 set -euo pipefail
@@ -291,12 +302,21 @@ CRASH_RECOVERY_SECS=""
 # "yes" if the run was ended by count-settle (recovery converged without firing
 # the RecordCount completion marker) rather than by normal completion.
 CRASH_SETTLED="no"
+# How the completion wait ended, for the server-metrics load window: a failed
+# wait is a timeout or an error; a settled one ends at the last reaction-count
+# change (whole seconds), not when the settle was detected.
+LOAD_END_HOW="error"
+SETTLE_LAST_CHANGE_TS=""
 # Human-readable description of where DRASI_SERVER_BIN came from (release tag,
 # source build + optional core patch, or preset). Surfaced in the step summary
 # for result labeling.
 DRASI_BUILD_SOURCE=""
 
 log() { echo "[dyn] $*"; }
+
+# Server metrics collection (sm_* helpers).
+# shellcheck source=../../server_metrics/server_metrics.sh
+source "$REPO_ROOT/e2e-test-framework/examples/server_metrics/server_metrics.sh"
 
 # Drasi Server addresses components by UUID and keeps the readable id as `name`.
 # The component files and recovery goldens keep the readable ids, so derive a
@@ -360,6 +380,11 @@ cleanup() {
             kill -KILL "$pid" 2>/dev/null
         fi
     done
+    # The scraper outlives the server so shutdown is covered. Summarize before
+    # the logs are copied so a summary error still lands in logs/scraper.log.
+    sm_event server_stopped
+    sm_stop
+    sm_summarize "$DATA_CACHE"
     [[ -d "$DATA_CACHE" ]] && { rm -rf "$ARTIFACTS_DIR/test_data_cache"; cp -R "$DATA_CACHE" "$ARTIFACTS_DIR/test_data_cache" 2>/dev/null; }
     [[ -d "$LOG_DIR"   ]] && { rm -rf "$ARTIFACTS_DIR/logs";            cp -R "$LOG_DIR"   "$ARTIFACTS_DIR/logs" 2>/dev/null; }
     exit "$exit_code"
@@ -1126,6 +1151,7 @@ patch_configs() {
 
     pin_plugin_tags
     set_plugin_registry
+    sm_apply_telemetry_switch "$DRASI_CFG_CI"
 
     log "Patching config.json: delete_on_start/stop=false, data_store_path=$DATA_CACHE"
     jq --arg cache "$DATA_CACHE" \
@@ -1267,12 +1293,36 @@ start_drasi_server() {
     ) &
     DRASI_PID=$!
     log "drasi-server pid=$DRASI_PID"
+    start_server_metrics
+    sm_event server_started pid="$DRASI_PID"
     if ! wait_for_http "http://127.0.0.1:${DRASI_ADMIN_PORT}/health" "drasi-server admin API" 120; then
         log "--- drasi-server.log (last 200 lines) ---"
         tail -n 200 "$LOG_DIR/drasi-server.log" || true
         return 1
     fi
+    sm_event server_healthy
     prepare_rocksdb_index_dirs
+}
+
+# Begin scraping /metrics with this run's labels (a no-op with telemetry off).
+# Called as soon as the server is launched so its boot is covered.
+start_server_metrics() {
+    sm_start --scenario building_comfort --variant "${VARIANT:-dynamic}" \
+        --server-bin "$DRASI_SERVER_BIN" --server-source "$DRASI_BUILD_SOURCE" \
+        --server-ref "$DRASI_SERVER_REF" --core-ref "$DRASI_CORE_REF" --repo-root "$REPO_ROOT" \
+        --config "base_config=$(basename "$DRASI_CFG_SRC")" \
+        --config "source_component=$SERVER_SOURCE_FILE" \
+        --config "reactions_component=$SERVER_REACTIONS_FILE" \
+        --config "test_config=$(basename "$TEST_CFG_SRC")" \
+        --config "persist_index=$SERVER_PROFILE_PERSIST_INDEX" \
+        --config "state_store=$SERVER_PROFILE_STATE_STORE" \
+        --config "crash_inject=$CRASH_INJECT" \
+        --config "batching_speed=$BATCHING_SPEED" \
+        --config "query_tuning=$QUERY_TUNING" \
+        --config "bootstrap_size=$BOOTSTRAP_SIZE" \
+        --config "queries=$SELECTED_QUERIES" \
+        --config "outbox_capacity=${OUTBOX_CAPACITY:-}" \
+        --config "plugin_tag=$DRASI_PLUGIN_TAG"
 }
 
 # Restart drasi-server for crash-recovery: re-exec on the SAME config WITHOUT
@@ -1297,11 +1347,13 @@ restart_drasi_server() {
     ) &
     DRASI_PID=$!
     log "drasi-server restarted pid=$DRASI_PID"
+    sm_event server_restarted pid="$DRASI_PID"
     if ! wait_for_http "http://127.0.0.1:${DRASI_ADMIN_PORT}/health" "drasi-server admin API (recovery)" 120; then
         log "--- drasi-server.log (last 200 lines) ---"
         tail -n 200 "$LOG_DIR/drasi-server.log" || true
         return 1
     fi
+    sm_event server_healthy
     prepare_rocksdb_index_dirs
 }
 
@@ -1396,6 +1448,8 @@ inject_crash_and_restart() {
     printf '[dyn] ===== SIGKILL (drain-phase crash) pid=%s %s =====\n' \
         "$killed_pid" "$(date -u +%FT%TZ)" >> "$LOG_DIR/drasi-server.log"
     kill -KILL "$killed_pid" 2>/dev/null || true
+    # Recorded after the kill so writing the event cannot delay it.
+    sm_event crash_sigkill pid="$killed_pid"
     # Reap the killed background job so it doesn't linger as a zombie.
     wait "$killed_pid" 2>/dev/null || true
 
@@ -1677,6 +1731,7 @@ start_test_service() {
         log "ERROR: TEST_SERVICE_STARTUP_TIMEOUT_SECS must be a positive integer"
         return 1
     }
+    sm_event load_started
     if [[ -n "${TEST_SERVICE_BIN:-}" ]]; then
         log "Starting pre-built test-service: $TEST_SERVICE_BIN"
         (
@@ -1774,6 +1829,7 @@ wait_for_completion_signal() {
         sleep "$POLL_INTERVAL_SECS"
         now=$(date +%s)
     done
+    LOAD_END_HOW=timeout
     log "ERROR: completion signal not observed within ${TIMEOUT_SECS}s"
     log "--- test-service.log (last 100 lines) ---"; tail -n 100 "$log_file" || true
     log "--- drasi-server.log (last 100 lines) ---"; tail -n 100 "$LOG_DIR/drasi-server.log" || true
@@ -1875,6 +1931,7 @@ wait_for_recovery_completion() {
                 log "Reaction counts settled at total=$total for ${CRASH_SETTLE_SECS}s with no completion marker."
                 log "  INCONCLUSIVE: quiet reaction counts do not prove query catch-up; stopping to collect diagnostics."
                 CRASH_SETTLED="yes"
+                SETTLE_LAST_CHANGE_TS="$last_change_ts"
                 probe_query_results
                 stop_test_run_via_rest
                 return 0
@@ -1888,12 +1945,25 @@ wait_for_recovery_completion() {
         sleep "$POLL_INTERVAL_SECS"
         now=$(date +%s)
     done
+    LOAD_END_HOW=timeout
     log "ERROR: neither completion nor settle within ${TIMEOUT_SECS}s"
     log "--- test-service.log (last 100 lines) ---"; tail -n 100 "$log_file" || true
     log "--- drasi-server.log (last 120 lines) ---"; tail -n 120 "$LOG_DIR/drasi-server.log" || true
     local id
     for id in $TEST_REACTION_IDS; do fetch_final_reaction_state "$id" || true; done
     return 1
+}
+
+# Record how the load ended for the server-metrics window. $1 is the completion
+# wait's exit status.
+record_load_end() {
+    if [[ "$1" != 0 ]]; then
+        sm_event load_ended how="$LOAD_END_HOW"
+    elif [[ "$CRASH_SETTLED" == "yes" ]]; then
+        sm_event load_ended how=settle last_change_at="$SETTLE_LAST_CHANGE_TS"
+    else
+        sm_event load_ended how=marker
+    fi
 }
 
 print_summary() {
@@ -2096,6 +2166,7 @@ if [[ "${1:-}" == "--prepare-server" ]]; then
         '{binary:$binary, source:$source}' > "$ARTIFACTS_DIR/server-build.json"
     exit 0
 fi
+sm_init "$ARTIFACTS_DIR" "$LOG_DIR" "$DRASI_ADMIN_PORT" || exit 1
 resolve_batching_preset
 resolve_query_tuning
 resolve_selected_queries
@@ -2113,6 +2184,7 @@ if [[ -n "${RECOVERY_GOLDEN_DIR:-}" ]]; then
 fi
 start_drasi_server
 apply_server_components
+sm_event components_applied
 start_test_service
 
 if [[ "$CRASH_INJECT" == "drain" ]]; then
@@ -2128,17 +2200,21 @@ if [[ "$CRASH_INJECT" == "drain" || "$USE_SETTLE" == "1" ]]; then
     # without firing the RecordCount marker, so use the settle-aware wait (it probes
     # /results and stops the run on settle).
     if wait_for_recovery_completion; then
+        record_load_end 0
         for id in $TEST_REACTION_IDS; do
             fetch_final_reaction_state "$id" || poll_rc=1
         done
     else
+        record_load_end 1
         poll_rc=1
     fi
 elif wait_for_completion_signal; then
+    record_load_end 0
     for id in $TEST_REACTION_IDS; do
         fetch_final_reaction_state "$id" || poll_rc=1
     done
 else
+    record_load_end 1
     poll_rc=1
 fi
 print_summary

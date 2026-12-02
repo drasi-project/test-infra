@@ -41,6 +41,15 @@ plugins:
   - ref: reaction/http
   - ref: reaction/log
 
+# Server telemetry (#107): Prometheus metrics, including process CPU/memory, on
+# the admin port at /metrics. run_test_ci.sh scrapes them into
+# $ARTIFACTS_DIR/server_metrics/; SERVER_TELEMETRY=off removes this block.
+telemetry:
+  profile: basic
+  metrics:
+    backend: prometheus
+    processMetrics: true
+
 instances:
   - id: stock-market-watchlist-join
     # Sources have fixed UUIDs because the server addresses them by UUID: the

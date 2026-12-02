@@ -27,6 +27,16 @@ plugins:
   - ref: reaction/http
   - ref: reaction/log
 
+# Server telemetry (#107): Prometheus metrics, including process CPU/memory, on
+# the admin port at /metrics; the persistence profile adds storage and recovery
+# metrics. run_dynamic.sh scrapes them into $ARTIFACTS_DIR/server_metrics/;
+# SERVER_TELEMETRY=off removes this block.
+telemetry:
+  profile: persistence
+  metrics:
+    backend: prometheus
+    processMetrics: true
+
 # No sources / queries / reactions: applied dynamically via the REST API.
 instances:
   - id: building-comfort-dynamic

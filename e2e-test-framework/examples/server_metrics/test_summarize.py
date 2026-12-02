@@ -107,7 +107,7 @@ class SummaryTest(unittest.TestCase):
         })
         # RSS: 6 s at 100, a 2 s ramp to 200, 4 s at 200 -> 1700 MiB*s / 12 s.
         self.assertEqual(summary["process"], {
-            "rss_peak_mib": 200.0, "rss_avg_mib": 141.7, "cpu_avg_cores": 0.5,
+            "rss_peak_mib": 200.0, "rss_avg_mib": 141.7, "cpu_avg_cores": 0.5, "cpu_seconds": 6.0,
             "threads_peak": 15.0, "open_fds_peak": 20.0, "rss_peak_mib_whole_run": 300.0,
         })
         self.assertEqual(summary["coverage"]["lifetimes"], [
@@ -137,6 +137,7 @@ class SummaryTest(unittest.TestCase):
         # Old process: 3 CPU-s over [1004, 1010]; new one: 9 CPU-s from its start
         # at 1013 to 1022; the 3 s it was down count for neither.
         self.assertEqual(summary["process"]["cpu_avg_cores"], 0.8)
+        self.assertEqual(summary["process"]["cpu_seconds"], 12.0)
         self.assertEqual(summary["process"]["rss_avg_mib"], 75.0)
         coverage = summary["coverage"]
         self.assertEqual((coverage["attempts"], coverage["ok"], coverage["failed"]), (12, 10, 2))

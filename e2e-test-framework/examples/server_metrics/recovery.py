@@ -15,14 +15,20 @@ crash_sigkill. All times are seconds after the SIGKILL.
   upper bound on the backlog replayed from the outbox), and the gaps, recovery
   triggers and dedup skips counted by the restarted server.
 * Per query: the outbox entries at the last scrape before the SIGKILL.
+* Overhead: with a no-crash baseline's summary.json, the load window and the
+  CPU-seconds in it, crash run minus baseline, plus the labels that differ.
 
 The restarted process reports a whole-second process start that can precede
 the SIGKILL, so the post-crash lifetime is chosen by its first scrape.
 """
 
+import json
 from bisect import bisect_right
+from pathlib import Path
 
 TRIGGER_POLICIES = ("strict", "auto_reset", "auto_skip_gap")
+LABEL_PATHS = ("scenario", "variant", "telemetry_profile", "runner", "drasi_server.sha", "drasi_server.dirty",
+               "drasi_core.sha", "drasi_core.dirty", "test_infra.sha", "test_infra.dirty")
 OUTBOX = "drasi_query_outbox_entries"
 PROCESSED = "drasi_query_events_processed"
 LAG = "drasi_reaction_checkpoint_lag_events"
@@ -186,3 +192,86 @@ def recovery_block(events, lifetimes, perf, window, meta, names):
         "recovery_time_s": time, "recovery_time_note": note,
         "reactions": rows, "queries": queries, "overhead": None,
     }
+
+
+def resolve_baseline(path):
+    """The baseline's summary.json: PATH itself, PATH/summary.json or PATH/server_metrics/summary.json."""
+    path = Path(path)
+    for candidate in (path, path / "summary.json", path / "server_metrics" / "summary.json"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def label_at(labels, path):
+    value = labels
+    for part in path.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    return value
+
+
+def label_mismatches(crash, baseline):
+    configs = [labels.get("config") if isinstance(labels.get("config"), dict) else {} for labels in (crash, baseline)]
+    keys = (set(configs[0]) | set(configs[1])) - {"crash_inject"}
+    paths = sorted(list(LABEL_PATHS) + [f"config.{key}" for key in keys])
+    return [{"label": path, "crash": label_at(crash, path), "baseline": label_at(baseline, path)}
+            for path in paths if label_at(crash, path) != label_at(baseline, path)]
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def compare(crash, baseline):
+    if not is_number(crash) or not is_number(baseline):
+        return None
+    delta = crash - baseline
+    return {"crash": round(crash, 3), "baseline": round(baseline, 3), "delta": round(delta, 3),
+            "delta_pct": round(100 * delta / baseline, 1) if baseline else None}
+
+
+def overhead_block(summary, baseline):
+    """The crash run's load window and CPU against a no-crash run's summary.json."""
+    block = {"baseline": baseline, "error": None, "label_mismatches": [], "approximate": None,
+             "window_s": None, "cpu_s": None, "note": None}
+    path = resolve_baseline(baseline)
+    try:
+        base = json.loads(path.read_text(encoding="utf-8")) if path else None
+    except (OSError, ValueError):
+        base = None
+    if not isinstance(base, dict):
+        block["error"] = f"no summary.json at {baseline}"
+        return block
+    labels = base.get("labels") or {}
+    if label_at(labels, "config.crash_inject") not in (None, "off") or base.get("crash"):
+        block["error"] = "the baseline is itself a crash run"
+        return block
+    crash_window, base_window = summary.get("window") or {}, base.get("window") or {}
+    base_process = base.get("process") or {}
+    block.update(
+        label_mismatches=label_mismatches(summary.get("labels") or {}, labels),
+        approximate=bool(crash_window.get("approximate") or base_window.get("approximate")),
+        window_s=compare(crash_window.get("seconds"), base_window.get("seconds")),
+        cpu_s=compare((summary.get("process") or {}).get("cpu_seconds"), base_process.get("cpu_seconds")),
+    )
+    if "cpu_seconds" not in base_process:
+        block["note"] = "baseline summary.json has no process.cpu_seconds; re-run summarize.py on it"
+    return block
+
+
+def headline(block):
+    """The recovery part of summarize.py's one-line headline ("" without a crash)."""
+    if not block:
+        return ""
+    if block["recovery_time_s"] is None:
+        text = f"; recovery time n/a ({block['recovery_time_note']})"
+    else:
+        text = f"; recovery time {block['recovery_time_s']:.1f} s"
+    overhead = block.get("overhead") or {}
+    window = overhead.get("window_s")
+    if window:
+        pct = "n/a" if window["delta_pct"] is None else f"{window['delta_pct']:+.1f} %"
+        text += f", {window['delta']:+.1f} s ({pct}) vs baseline"
+    elif overhead.get("error"):
+        text += f", baseline: {overhead['error']}"
+    return text

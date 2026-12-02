@@ -1,11 +1,16 @@
 """Tests for recovery.py (#108). Standard library only."""
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import recovery
+import summarize
 from test_summarize import Run, failed, ok, process_body
 
+SUMMARIZE = str(Path(__file__).with_name("summarize.py"))
 KILL = 1011.5
 LABELS = {
     "scenario": "building_comfort", "variant": "http_standard",
@@ -144,6 +149,79 @@ class RecoveryBlockTest(unittest.TestCase):
         self.run.samples([ok(t, process_body(0.5 * (t - 1000), 100, 1000)) for t in range(1002, 1021, 2)])
         self.run.perf("q1", 1004.0, 1016.0, 10)
         self.assertIsNone(self.run.summary()["recovery"])
+
+
+def baseline_summary(window=15.0, cpu=12.4):
+    labels = json.loads(json.dumps(LABELS))
+    labels["config"]["crash_inject"] = "off"
+    return {"schema_version": 1, "labels": labels, "window": {"seconds": window, "approximate": False},
+            "process": {"cpu_seconds": cpu}, "crash": None, "recovery": None}
+
+
+class OverheadTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.run = Run(self.root / "crash")
+        write_crash_run(self.run)
+        self.base = self.root / "base"
+        (self.base / "server_metrics").mkdir(parents=True)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def overhead(self, baseline, path=None):
+        (self.base / "server_metrics" / "summary.json").write_text(json.dumps(baseline))
+        return summarize.build_summary(self.run.dir, baseline=str(path or self.base))["recovery"]["overhead"]
+
+    def test_compares_window_and_cpu_with_a_matching_baseline(self):
+        self.assertEqual(self.overhead(baseline_summary()), {
+            "baseline": str(self.base), "error": None, "label_mismatches": [], "approximate": False,
+            "window_s": {"crash": 19.5, "baseline": 15.0, "delta": 4.5, "delta_pct": 30.0},
+            "cpu_s": {"crash": 15.5, "baseline": 12.4, "delta": 3.1, "delta_pct": 25.0},
+            "note": None,
+        })
+
+    def test_lists_label_mismatches_and_still_computes(self):
+        base = baseline_summary()
+        base["labels"].update(drasi_core=None, runner="ci-x64")
+        base["labels"]["config"]["outbox_capacity"] = 20000
+        overhead = self.overhead(base)
+        self.assertEqual(overhead["label_mismatches"], [
+            {"label": "config.outbox_capacity", "crash": 1000, "baseline": 20000},
+            {"label": "drasi_core.dirty", "crash": False, "baseline": None},
+            {"label": "drasi_core.sha", "crash": "c1", "baseline": None},
+            {"label": "runner", "crash": "local-darwin-arm64", "baseline": "ci-x64"},
+        ])
+        self.assertEqual(overhead["window_s"]["delta"], 4.5)
+
+    def test_accepts_the_artifacts_folder_its_server_metrics_folder_or_the_file(self):
+        for path in (self.base, self.base / "server_metrics", self.base / "server_metrics" / "summary.json"):
+            with self.subTest(path=path):
+                self.assertEqual(self.overhead(baseline_summary(), path)["window_s"]["delta"], 4.5)
+
+    def test_a_missing_summary_or_a_crash_run_is_not_a_baseline(self):
+        nowhere = str(self.root / "nowhere")
+        missing = summarize.build_summary(self.run.dir, baseline=nowhere)["recovery"]["overhead"]
+        self.assertEqual((missing["error"], missing["window_s"]), (f"no summary.json at {nowhere}", None))
+        crash = baseline_summary()
+        crash["labels"]["config"]["crash_inject"] = "drain"
+        self.assertEqual(self.overhead(crash)["error"], "the baseline is itself a crash run")
+
+    def test_a_baseline_without_cpu_seconds_leaves_cpu_unknown(self):
+        base = baseline_summary()
+        del base["process"]["cpu_seconds"]
+        overhead = self.overhead(base)
+        self.assertEqual((overhead["cpu_s"], overhead["note"]),
+                         (None, "baseline summary.json has no process.cpu_seconds; re-run summarize.py on it"))
+
+    def test_the_cli_adds_the_overhead_and_reports_it(self):
+        (self.base / "server_metrics" / "summary.json").write_text(json.dumps(baseline_summary()))
+        done = subprocess.run([sys.executable, SUMMARIZE, str(self.run.dir), "--baseline", str(self.base)],
+                              check=True, capture_output=True, text=True)
+        written = json.loads((self.run.dir / "summary.json").read_text())
+        self.assertEqual(written["recovery"]["overhead"]["window_s"]["delta"], 4.5)
+        self.assertIn("recovery time 12.0 s, +4.5 s (+30.0 %) vs baseline", done.stdout)
 
 
 if __name__ == "__main__":

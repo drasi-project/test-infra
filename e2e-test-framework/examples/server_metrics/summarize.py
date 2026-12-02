@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn a run's server_metrics/ folder into per-run numbers (summary.json).
 
-    summarize.py SERVER_METRICS_DIR [--perf-root DIR] [--out FILE]
+    summarize.py SERVER_METRICS_DIR [--perf-root DIR] [--baseline PATH] [--out FILE]
 
 Reads samples.jsonl (or samples.jsonl.gz), events.jsonl and meta.json from the
 folder, plus the reactions' PerformanceMetrics files under --perf-root (default:
@@ -268,7 +268,7 @@ def gauge_stats(lifetimes, key, lo, hi):
 
 def process_block(lifetimes, window):
     rss_all = [v for life in lifetimes for v in life.series.get(RSS, ([], []))[1]]
-    block = {"rss_peak_mib": None, "rss_avg_mib": None, "cpu_avg_cores": None,
+    block = {"rss_peak_mib": None, "rss_avg_mib": None, "cpu_avg_cores": None, "cpu_seconds": None,
              "threads_peak": None, "open_fds_peak": None,
              "rss_peak_mib_whole_run": rounded(max(rss_all) / MIB, 1) if rss_all else None}
     if window is None:
@@ -277,6 +277,7 @@ def process_block(lifetimes, window):
     cpu, covered = counter_increase(lifetimes, CPU, lo, hi)
     if cpu is not None and covered:
         block["cpu_avg_cores"] = round(cpu / covered, 3)
+        block["cpu_seconds"] = round(cpu, 3)
     rss_peak, rss_avg = gauge_stats(lifetimes, RSS, lo, hi)
     if rss_peak is not None:
         block["rss_peak_mib"] = round(rss_peak / MIB, 1)
@@ -438,7 +439,7 @@ def crash_block(events, attempts, lifetimes):
     }
 
 
-def build_summary(folder, perf_root=None):
+def build_summary(folder, perf_root=None, baseline=None):
     folder = Path(folder)
     meta = read_json(folder / "meta.json") or {}
     events = sorted((e for e in iter_jsonl(folder / "events.jsonl") if is_number(e.get("t"))), key=lambda e: e["t"])
@@ -450,7 +451,7 @@ def build_summary(folder, perf_root=None):
     perf = load_perf(perf_root if perf_root else folder.parent, min(known_starts) if known_starts else None)
     window = find_window(perf, events)
     counters, gauges, histograms = series_sections(lifetimes, types, window)
-    return {
+    summary = {
         "schema_version": 1,
         "labels": {key: meta[key] for key in LABEL_KEYS if key in meta},
         "window": window,
@@ -462,6 +463,9 @@ def build_summary(folder, perf_root=None):
         "crash": crash_block(events, attempts, lifetimes),
         "recovery": recovery.recovery_block(events, lifetimes, perf, window, meta, component_names(lifetimes)[0]),
     }
+    if baseline and summary["recovery"] is not None:
+        summary["recovery"]["overhead"] = recovery.overhead_block(summary, baseline)
+    return summary
 
 
 def headline(summary):
@@ -469,16 +473,21 @@ def headline(summary):
     scrapes = f"{coverage['ok']}/{coverage['attempts']} scrapes ok, {len(coverage['gaps'])} gap(s), " \
               f"{len(coverage['lifetimes'])} server lifetime(s)"
     if window is None:
-        return f"no load window; {scrapes}"
-    return (f"load window {window['seconds']}s ({window['start_source']} -> {window['end_source']}): "
-            f"RSS peak {process['rss_peak_mib']} MiB, avg {process['rss_avg_mib']} MiB, "
-            f"CPU avg {process['cpu_avg_cores']} cores; {scrapes}")
+        text = f"no load window; {scrapes}"
+    else:
+        text = (f"load window {window['seconds']}s ({window['start_source']} -> {window['end_source']}): "
+                f"RSS peak {process['rss_peak_mib']} MiB, avg {process['rss_avg_mib']} MiB, "
+                f"CPU avg {process['cpu_avg_cores']} cores; {scrapes}")
+    return text + recovery.headline(summary.get("recovery"))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dir", help="the run's server_metrics/ folder")
     parser.add_argument("--perf-root", help="where to look for performance_metrics/*.json (the folder's parent)")
+    parser.add_argument("--baseline",
+                        help="a crash run's no-crash baseline: its artifacts folder, server_metrics/ folder or "
+                             "summary.json; adds recovery.overhead")
     parser.add_argument("--out", help="output file (DIR/summary.json)")
     args = parser.parse_args(argv)
 
@@ -486,7 +495,7 @@ def main(argv=None):
     if not folder.is_dir():
         print(f"error: {folder} is not a directory", file=sys.stderr)
         return 1
-    summary = build_summary(folder, args.perf_root)
+    summary = build_summary(folder, args.perf_root, args.baseline)
     out = Path(args.out) if args.out else folder / "summary.json"
     tmp = out.with_name(out.name + ".tmp")
     tmp.write_text(json.dumps(summary, indent=2) + "\n")

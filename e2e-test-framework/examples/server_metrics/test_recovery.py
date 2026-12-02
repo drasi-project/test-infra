@@ -224,5 +224,82 @@ class OverheadTest(unittest.TestCase):
         self.assertIn("recovery time 12.0 s, +4.5 s (+30.0 %) vs baseline", done.stdout)
 
 
+RECOVERY = str(Path(__file__).with_name("recovery.py"))
+TABLE_HEAD = (
+    "| Query | Outbox at crash | Backlog drained | Lag at restart (≤) | Gaps | Recovery triggers | Dedup skips | Caught up | Determinism |\n"
+    "| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |\n")
+VERDICT = {"results": {"q1": {"passed": False}, "q2": {"passed": True}}}
+
+
+def with_overhead():
+    block = json.loads(json.dumps(EXPECTED_BLOCK))
+    block["overhead"] = {
+        "baseline": "/runs/base/artifacts", "error": None, "approximate": False, "note": None,
+        "label_mismatches": [{"label": "runner", "crash": "local-darwin-arm64", "baseline": "ci-x64"}],
+        "window_s": {"crash": 19.5, "baseline": 15.0, "delta": 4.5, "delta_pct": 30.0},
+        "cpu_s": {"crash": 15.5, "baseline": 12.4, "delta": 3.1, "delta_pct": 25.0}}
+    return {"recovery": block}
+
+
+class MarkdownTest(unittest.TestCase):
+    def test_renders_the_section_from_the_summary(self):
+        self.assertEqual(recovery.markdown(with_overhead(), VERDICT), (
+            "<!-- recovery -->\n### Recovery\n\n"
+            "SIGKILL at 00:16:51.500Z, 7.5 s into the load window; server healthy after 3.5 s.\n\n"
+            "**Recovery time: 12.0 s** (SIGKILL → last reaction caught up)\n\n" + TABLE_HEAD +
+            "| `q1` | 1,000 / 1,000 | +8.5 s | 400 | 1 | 1 auto_skip_gap | 7 | +12.0 s | ❌ fail |\n"
+            "| `q2` | 50 / 1,000 | +4.5 s | 3 | 0 | 0 | 0 | before crash | ✅ pass |\n\n"
+            "Overhead vs baseline `/runs/base/artifacts` (one pair, so it includes run-to-run noise): "
+            "load window 19.5 s vs 15.0 s (+4.5 s, +30.0 %); CPU 15.5 vs 12.4 CPU-s (+3.1, +25.0 %).\n"
+            "Labels differ: `runner` (local-darwin-arm64 vs ci-x64).\n<!-- /recovery -->\n"))
+
+    def test_renders_missing_numbers_as_na(self):
+        block = {"sigkill_at": 1011.5, "sigkill_into_window_s": None, "server_healthy_s": None,
+                 "recovery_time_s": None, "recovery_time_note": "run ended by error", "overhead": None,
+                 "reactions": [{"reaction": "q1", "records": 10, "status": "not_caught_up", "caught_up_s": None,
+                                "note": "run ended by error"}],
+                 "queries": [{"query_name": "q1", "query_id": "q1-id", "outbox_entries_at_crash": 1000,
+                              "outbox_scrape_age_s": 1.5, "outbox_capacity": None, "backlog_drained_s": None,
+                              "reactions": [server_reaction("q1-out", "r1-id", None, None, None, None, None)]}]}
+        self.assertEqual(recovery.markdown({"recovery": block}, None), (
+            "<!-- recovery -->\n### Recovery\n\n"
+            "SIGKILL at 00:16:51.500Z; server not healthy again.\n\n"
+            "**Recovery time: n/a** (run ended by error)\n\n" + TABLE_HEAD +
+            "| `q1` | 1,000 / default | n/a | n/a | n/a | n/a | n/a | not caught up | - |\n\n"
+            "Overhead: no baseline (set `RECOVERY_BASELINE`, or rerun `summarize.py --baseline`).\n"
+            "<!-- /recovery -->\n"))
+        self.assertEqual(recovery.markdown({"recovery": None}, None), "")
+
+    def test_into_replaces_its_own_section_and_skips_a_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "summary.md"
+            md.write_text("## E2E test summary\n\nbody\n")
+            for text in ("A", "B"):
+                self.assertTrue(recovery.write_section(md, f"<!-- recovery -->\n{text}\n<!-- /recovery -->\n"))
+            self.assertEqual(md.read_text(),
+                             "## E2E test summary\n\nbody\n\n<!-- recovery -->\nB\n<!-- /recovery -->\n")
+            self.assertFalse(recovery.write_section(Path(tmp) / "none.md", "x"))
+            self.assertFalse((Path(tmp) / "none.md").exists())
+
+    def test_cli_writes_the_section_once_and_appends_to_the_step_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "server_metrics").mkdir()
+            summary = root / "server_metrics" / "summary.json"
+            summary.write_text(json.dumps(with_overhead()))
+            (root / "determinism_verdict.json").write_text(json.dumps(VERDICT))
+            md, step = root / "summary.md", root / "step.md"
+            md.write_text("## E2E\n")
+            for _ in range(2):
+                subprocess.run([sys.executable, RECOVERY, "markdown", str(summary), "--into", str(md),
+                                "--also-append", str(step)], check=True)
+            self.assertEqual(md.read_text(encoding="utf-8").count("<!-- recovery -->"), 1)
+            self.assertIn("| +12.0 s | ❌ fail |", md.read_text(encoding="utf-8"))
+            self.assertEqual(step.read_text(encoding="utf-8").count("<!-- recovery -->"), 2)
+            summary.write_text(json.dumps({"recovery": None}))
+            done = subprocess.run([sys.executable, RECOVERY, "markdown", str(summary)], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

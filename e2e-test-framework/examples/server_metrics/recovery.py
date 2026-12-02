@@ -22,13 +22,20 @@ The restarted process reports a whole-second process start that can precede
 the SIGKILL, so the post-crash lifetime is chosen by its first scrape.
 """
 
+import argparse
 import json
+import sys
 from bisect import bisect_right
+from datetime import datetime, timezone
 from pathlib import Path
 
 TRIGGER_POLICIES = ("strict", "auto_reset", "auto_skip_gap")
 LABEL_PATHS = ("scenario", "variant", "telemetry_profile", "runner", "drasi_server.sha", "drasi_server.dirty",
                "drasi_core.sha", "drasi_core.dirty", "test_infra.sha", "test_infra.dirty")
+START, END = "<!-- recovery -->", "<!-- /recovery -->"
+COLUMNS = ("Query", "Outbox at crash", "Backlog drained", "Lag at restart (≤)", "Gaps", "Recovery triggers",
+           "Dedup skips", "Caught up", "Determinism")
+ALIGN = ("---", "---:", "---:", "---:", "---:", "---", "---:", "---:", "---")
 OUTBOX = "drasi_query_outbox_entries"
 PROCESSED = "drasi_query_events_processed"
 LAG = "drasi_reaction_checkpoint_lag_events"
@@ -275,3 +282,166 @@ def headline(block):
     elif overhead.get("error"):
         text += f", baseline: {overhead['error']}"
     return text
+
+
+def clock(t):
+    ms = int(round(t * 1000))
+    return f"{datetime.fromtimestamp(ms // 1000, timezone.utc):%H:%M:%S}.{ms % 1000:03d}Z"
+
+
+def number(value):
+    return "n/a" if value is None else f"{value:,}"
+
+
+def after_kill(value):
+    return "n/a" if value is None else f"+{value:.1f} s"
+
+
+def outbox_cell(query):
+    entries, capacity = query.get("outbox_entries_at_crash"), query.get("outbox_capacity")
+    if entries is None:
+        return "n/a"
+    return f"{entries:,} / " + ("default" if capacity is None else f"{capacity:,}")
+
+
+def triggers_cell(triggers):
+    if triggers is None:
+        return "n/a"
+    fired = [f"{n:,} {policy}" for policy, n in triggers.items() if n]
+    return ", ".join(fired) if fired else "0"
+
+
+def caught_up_cell(row):
+    if row is None:
+        return "n/a"
+    if row["status"] == "caught_up":
+        return after_kill(row["caught_up_s"])
+    return "before crash" if row["status"] == "finished_before_crash" else "not caught up"
+
+
+def verdict_cell(verdict, name):
+    entry = ((verdict or {}).get("results") or {}).get(name)
+    passed = entry.get("passed") if isinstance(entry, dict) else None
+    return "✅ pass" if passed is True else "❌ fail" if passed is False else "-"
+
+
+def table_rows(block, verdict):
+    """One row per (query, server reaction); caught up and determinism come from
+    the test-service reaction named after the query."""
+    reactions = {row["reaction"]: row for row in block.get("reactions") or []}
+    rows = []
+    for query in block.get("queries") or []:
+        name = query["query_name"]
+        for server in query.get("reactions") or [{}]:
+            rows.append([f"`{name}`", outbox_cell(query), after_kill(query.get("backlog_drained_s")),
+                         number(server.get("lag_at_restart")), number(server.get("gaps_detected")),
+                         triggers_cell(server.get("recovery_triggers")), number(server.get("dedup_skips")),
+                         caught_up_cell(reactions.get(name)), verdict_cell(verdict, name)])
+    queries = {query["query_name"] for query in block.get("queries") or []}
+    for name, row in reactions.items():
+        if name not in queries:
+            rows.append([f"`{name}`"] + ["n/a"] * 6 + [caught_up_cell(row), verdict_cell(verdict, name)])
+    return rows
+
+
+def percent(entry):
+    return "n/a" if entry.get("delta_pct") is None else f"{entry['delta_pct']:+.1f} %"
+
+
+def overhead_lines(overhead):
+    if not overhead:
+        return ["Overhead: no baseline (set `RECOVERY_BASELINE`, or rerun `summarize.py --baseline`)."]
+    where = f"Overhead vs baseline `{overhead['baseline']}`"
+    if overhead.get("error"):
+        return [f"{where}: n/a ({overhead['error']})."]
+    window, cpu = overhead.get("window_s"), overhead.get("cpu_s")
+    text = "load window (approximate)" if overhead.get("approximate") else "load window"
+    if window:
+        text += f" {window['crash']:.1f} s vs {window['baseline']:.1f} s ({window['delta']:+.1f} s, {percent(window)})"
+    else:
+        text += " n/a"
+    if cpu:
+        text += f"; CPU {cpu['crash']:.1f} vs {cpu['baseline']:.1f} CPU-s ({cpu['delta']:+.1f}, {percent(cpu)})"
+    else:
+        text += f"; CPU n/a ({overhead['note']})" if overhead.get("note") else "; CPU n/a"
+    mismatches = overhead.get("label_mismatches") or []
+    labels = "Labels differ: " + ", ".join(f"`{m['label']}` ({m['crash']} vs {m['baseline']})" for m in mismatches) \
+        + "." if mismatches else "Labels match."
+    return [f"{where} (one pair, so it includes run-to-run noise): {text}.", labels]
+
+
+def markdown(summary, verdict=None):
+    """The Recovery section for summary.md, or "" for a run without a crash."""
+    block = (summary or {}).get("recovery")
+    if not block:
+        return ""
+    intro = f"SIGKILL at {clock(block['sigkill_at'])}"
+    if block.get("sigkill_into_window_s") is not None:
+        intro += f", {block['sigkill_into_window_s']:.1f} s into the load window"
+    healthy = block.get("server_healthy_s")
+    intro += "; server not healthy again." if healthy is None else f"; server healthy after {healthy:.1f} s."
+    if block.get("recovery_time_s") is None:
+        time = f"**Recovery time: n/a** ({block.get('recovery_time_note')})"
+    else:
+        time = f"**Recovery time: {block['recovery_time_s']:.1f} s** (SIGKILL → last reaction caught up)"
+    lines = [START, "### Recovery", "", intro, "", time, ""]
+    rows = table_rows(block, verdict)
+    if rows:
+        lines += ["| " + " | ".join(COLUMNS) + " |", "| " + " | ".join(ALIGN) + " |"]
+        lines += ["| " + " | ".join(row) + " |" for row in rows] + [""]
+    return "\n".join(lines + overhead_lines(block.get("overhead")) + [END]) + "\n"
+
+
+def write_section(path, section):
+    """Put the section at the end of an existing file, replacing an earlier copy."""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    start = text.find(START)
+    if start >= 0:
+        end = text.find(END, start)
+        stop = len(text) if end < 0 else end + len(END)
+        text = text[:start] + text[stop:].removeprefix("\n")
+    path.write_text(text.rstrip("\n") + "\n\n" + section, encoding="utf-8")
+    return True
+
+
+def read_object(path):
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    md = commands.add_parser("markdown", help="render the Recovery section for summary.md")
+    md.add_argument("summary", help="the run's server_metrics/summary.json")
+    md.add_argument("--verdict", help="determinism_verdict.json (default: in the folder holding server_metrics/)")
+    md.add_argument("--into", help="put the section into this file, if it exists")
+    md.add_argument("--also-append", help="also append the section to this file, e.g. $GITHUB_STEP_SUMMARY")
+    args = parser.parse_args(argv)
+
+    summary = read_object(args.summary)
+    if summary is None:
+        print(f"error: cannot read {args.summary}", file=sys.stderr)
+        return 1
+    verdict = read_object(args.verdict or Path(args.summary).parent.parent / "determinism_verdict.json")
+    section = markdown(summary, verdict)
+    if not section:
+        return 0
+    if args.into:
+        write_section(args.into, section)
+    if args.also_append:
+        with open(args.also_append, "a", encoding="utf-8") as out:
+            out.write("\n" + section)
+    if not args.into and not args.also_append:
+        sys.stdout.write(section)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

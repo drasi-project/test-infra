@@ -137,12 +137,20 @@ through a `CRASH_INJECT=drain` restart. It writes
 The folder is written even when the run fails. Collection never changes the
 run's outcome.
 
+A `CRASH_INJECT=drain` run also gets a Recovery section at the end of
+`summary.md` (#108):
+- when the server was healthy again;
+- when each query's backlog drained, and when each reaction caught up;
+- gaps, recovery triggers, dedup skips and the outbox size at the crash;
+- with `RECOVERY_BASELINE`, the overhead against that no-crash run.
+
 | Env var | Default | Meaning |
 | --- | --- | --- |
 | `SERVER_TELEMETRY` | `on` | `off` removes the telemetry block and scrapes nothing |
 | `METRICS_SCRAPE_INTERVAL_SECS` | `2` | Seconds between scrapes |
 | `METRICS_ENDPOINT` | `http://127.0.0.1:$DRASI_ADMIN_PORT/metrics` | Scrape URL |
 | `DRASI_SERVER_DIR` / `DRASI_CORE_DIR` | checkout holding `DRASI_SERVER_BIN` / `../drasi-core` next to it | Checkouts whose commits label the run |
+| `RECOVERY_BASELINE` | unset | A no-crash run's artifacts folder; a crash run reports its recovery overhead against it |
 
 A drasi-server without telemetry support rejects the `telemetry:` block at
 startup; run it with `SERVER_TELEMETRY=off`. File formats, the summary fields

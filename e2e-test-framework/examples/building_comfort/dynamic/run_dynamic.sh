@@ -136,6 +136,10 @@
 #   DRASI_SERVER_DIR / DRASI_CORE_DIR  drasi-server / drasi-core checkouts whose
 #                         commits label the metrics (default: the checkout that
 #                         holds DRASI_SERVER_BIN, and ../drasi-core next to it)
+#   RECOVERY_BASELINE     a no-crash run's artifacts folder (or its
+#                         server_metrics/summary.json). A CRASH_INJECT=drain run
+#                         then reports its recovery overhead against it in
+#                         server_metrics/summary.json and summary.md.
 #   ARTIFACTS_DIR / WORK_DIR  outputs / scratch
 
 set -euo pipefail
@@ -385,6 +389,7 @@ cleanup() {
     sm_event server_stopped
     sm_stop
     sm_summarize "$DATA_CACHE"
+    sm_recovery_markdown "$ARTIFACTS_DIR/summary.md"
     [[ -d "$DATA_CACHE" ]] && { rm -rf "$ARTIFACTS_DIR/test_data_cache"; cp -R "$DATA_CACHE" "$ARTIFACTS_DIR/test_data_cache" 2>/dev/null; }
     [[ -d "$LOG_DIR"   ]] && { rm -rf "$ARTIFACTS_DIR/logs";            cp -R "$LOG_DIR"   "$ARTIFACTS_DIR/logs" 2>/dev/null; }
     exit "$exit_code"
@@ -2108,7 +2113,7 @@ write_step_summary() {
         echo "- query tuning: \`$QUERY_TUNING\` (priorityQueueCapacity=$PRIORITY_QUEUE_CAP, dispatchBufferCapacity=$DISPATCH_BUFFER_CAP)"
         echo "- server config: persistIndex=\`$SERVER_PROFILE_PERSIST_INDEX\`, stateStore=\`$SERVER_PROFILE_STATE_STORE\`$([[ "$SERVER_PERSIST_INDEX" == "true" ]] && echo " (source WAL durability on, max_events=$WAL_MAX_EVENTS)")"
         if [[ "$CRASH_INJECT" != "off" ]]; then
-            echo "- crash injection: \`$CRASH_INJECT\` -> outcome=\`$CRASH_INJECTED\`$([[ -n "$CRASH_RECOVERY_SECS" ]] && echo ", recovery=${CRASH_RECOVERY_SECS}s"), completion=\`$([[ "$CRASH_SETTLED" == "yes" ]] && echo "count-settle" || echo "marker")\`"
+            echo "- crash injection: \`$CRASH_INJECT\` -> outcome=\`$CRASH_INJECTED\`$([[ -n "$CRASH_RECOVERY_SECS" ]] && echo ", server healthy after ${CRASH_RECOVERY_SECS}s"), completion=\`$([[ "$CRASH_SETTLED" == "yes" ]] && echo "count-settle" || echo "marker")\`"
         fi
         echo
 

@@ -16,6 +16,7 @@
 #   sm_event NAME [key=value ...]                      # server_started, load_started, ...
 #   sm_stop                                            # in cleanup, after the server stops
 #   sm_summarize [PERF_ROOT]                           # writes summary.json, prints the headline
+#   sm_recovery_markdown SUMMARY_MD                    # crash runs: Recovery section into the driver's summary.md
 #
 # Output goes to ARTIFACTS_DIR/server_metrics/ and the scraper's own log to
 # LOG_DIR/scraper.log. Only sm_init can fail (on invalid settings); every other
@@ -29,6 +30,9 @@
 #   DRASI_SERVER_DIR / DRASI_CORE_DIR  checkouts to label the run with (default:
 #                                 the checkout holding the server binary and
 #                                 ../drasi-core next to it)
+#   RECOVERY_BASELINE             a no-crash run's artifacts folder (or its
+#                                 server_metrics/ folder or summary.json); a crash
+#                                 run's summary then includes the recovery overhead
 
 SM_TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SM_DIR=""
@@ -58,6 +62,11 @@ sm_init() {
     SM_ACTIVE=0
     SM_SCRAPER_PID=""
     rm -rf "$SM_DIR"
+    local baseline="${RECOVERY_BASELINE:-}"
+    if [[ -n "$baseline" && ! -f "$baseline" && ! -f "$baseline/summary.json" \
+        && ! -f "$baseline/server_metrics/summary.json" ]]; then
+        sm_log "WARNING: RECOVERY_BASELINE=$baseline has no summary.json; the recovery overhead will be missing"
+    fi
     return 0
 }
 
@@ -154,11 +163,24 @@ sm_stop() {
 sm_summarize() {
     [[ "$SM_ACTIVE" == 1 && -d "$SM_DIR" ]] || return 0
     local headline
-    if headline="$(python3 "$SM_TOOL_DIR/summarize.py" "$SM_DIR" ${1:+--perf-root "$1"} 2>> "$SM_LOG_FILE")"; then
+    if headline="$(python3 "$SM_TOOL_DIR/summarize.py" "$SM_DIR" ${1:+--perf-root "$1"} \
+        ${RECOVERY_BASELINE:+--baseline "$RECOVERY_BASELINE"} 2>> "$SM_LOG_FILE")"; then
         sm_log "$headline"
         sm_log "summary: $SM_DIR/summary.json"
     else
         sm_log "WARNING: summarize.py failed (see $SM_LOG_FILE)"
     fi
+    return 0
+}
+
+# For a crash run, put the Recovery section from summary.json into the driver's
+# summary.md (replacing an earlier copy) and append it to GITHUB_STEP_SUMMARY.
+# Does nothing when either file is missing.
+sm_recovery_markdown() {
+    local summary_md="$1"
+    [[ "$SM_ACTIVE" == 1 && -s "$SM_DIR/summary.json" && -s "$summary_md" ]] || return 0
+    python3 "$SM_TOOL_DIR/recovery.py" markdown "$SM_DIR/summary.json" --into "$summary_md" \
+        ${GITHUB_STEP_SUMMARY:+--also-append "$GITHUB_STEP_SUMMARY"} >> "$SM_LOG_FILE" 2>&1 \
+        || sm_log "WARNING: could not add the recovery section to $summary_md (see $SM_LOG_FILE)"
     return 0
 }

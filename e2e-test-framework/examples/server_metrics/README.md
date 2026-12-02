@@ -37,6 +37,7 @@ scraper records the gap and keeps going.
 | `METRICS_SCRAPE_INTERVAL_SECS` | `2` | Seconds between scrapes. Each request times out at 90% of the interval. |
 | `DRASI_SERVER_DIR` | checkout containing `DRASI_SERVER_BIN` | drasi-server checkout whose commit labels the run. |
 | `DRASI_CORE_DIR` | `../drasi-core` next to the server checkout | drasi-core checkout whose commit labels the run. When the folder is missing, the core commit pinned in the server's `Cargo.lock` is used (CI source builds). |
+| `RECOVERY_BASELINE` | unset | A no-crash run of the same scenario: its artifacts folder, its `server_metrics/` folder or its `summary.json`. A crash run then reports its recovery overhead against it. `sm_init` warns at startup when no `summary.json` is found there. |
 
 ## Output: `$ARTIFACTS_DIR/server_metrics/`
 
@@ -71,7 +72,7 @@ The scraper's own log is `logs/scraper.log`.
 - **`process`** (#83):
   - `rss_peak_mib` and `rss_avg_mib`, the time-weighted average
   - `cpu_avg_cores`, which is CPU seconds divided by the seconds the server
-    was up in the window
+    was up in the window, and `cpu_seconds`, the CPU seconds themselves
   - `threads_peak`, `open_fds_peak`
   - `rss_peak_mib_whole_run`, over all samples from server start to shutdown
   - MiB means 1,048,576 bytes.
@@ -90,7 +91,33 @@ The scraper's own log is `logs/scraper.log`.
     successful scrapes after it
   - restart and healthy times, and the new process's start time
   - `metrics_gap_s`
-  - No recovery time is derived here; that definition is #108's.
+- **`recovery`** (#108, crash runs only). Times are seconds after the SIGKILL.
+  - `server_healthy_s`: when the restarted server answered `/health`.
+  - `reactions`: per test-service reaction, `caught_up_s`, when it received
+    its last expected record (its PerformanceMetrics stop). A reaction that
+    stopped before the kill is `finished_before_crash`. In a run ended by
+    count-settle, timeout or error, the reactions are `not_caught_up`.
+  - `recovery_time_s`: the slowest reaction's `caught_up_s`. It is null, with
+    `recovery_time_note`, when it can't be measured.
+  - `queries`, per query:
+    - `outbox_entries_at_crash`, from the last scrape before the kill, next to
+      the configured `outbox_capacity` (null = server default);
+    - `backlog_drained_s`: the first scrape after which the query's
+      processed-event count stopped rising (to within one scrape interval);
+    - per server reaction: `lag_at_restart`, the first checkpoint lag scraped
+      after the restart, an upper bound on the backlog replayed from the
+      outbox; and `gaps_detected`, `recovery_triggers` by policy and
+      `dedup_skips`, as counted by the restarted server.
+  - `overhead`, with `--baseline` (or `RECOVERY_BASELINE` in the driver):
+    - `window_s` and `cpu_s`: the load window and its CPU seconds, crash run
+      against baseline (`delta`, `delta_pct`);
+    - `label_mismatches`: the run labels that differ (scenario, variant,
+      config except `crash_inject`, telemetry profile, server / core /
+      test-infra commits, runner). The numbers are computed anyway;
+    - `error` when the baseline has no readable `summary.json`, or is itself a
+      crash run.
+  - The driver puts the same numbers in a Recovery section at the end of
+    `summary.md`, with the determinism verdict per query.
 
 **Labels on series entries.** Each entry keeps its Prometheus `labels` and adds
 `names` for readability:
@@ -120,6 +147,15 @@ Histogram counts and counter increases can therefore be fractional.
 python3 e2e-test-framework/examples/server_metrics/summarize.py path/to/artifacts/server_metrics
 ```
 
+For a crash run, `--baseline path/to/no-crash/artifacts` adds the recovery
+overhead, and `recovery.py` renders the Recovery section (printed, or put into
+a file with `--into`):
+
+```bash
+python3 e2e-test-framework/examples/server_metrics/recovery.py markdown \
+  path/to/artifacts/server_metrics/summary.json --into path/to/artifacts/summary.md
+```
+
 ## Tests
 
 Standard library only:
@@ -137,3 +173,13 @@ python3 -m unittest discover -s e2e-test-framework/examples/server_metrics -p 't
 - **No disk usage.** The server does not emit it.
 - **Older servers reject the config.** drasi-server releases without telemetry
   support refuse the `telemetry:` block. Run those with `SERVER_TELEMETRY=off`.
+- **Checkpoint lag only at the restart.** On the current server/core build,
+  `drasi_reaction_checkpoint_lag_events` follows a plugin reaction's
+  checkpoint only when the reaction starts, not as it delivers (and
+  `drasi_reaction_results_processed` stays 0), so the lag never returns to 0.
+  Recovery uses only its first value after the restart, and "caught up" comes
+  from the reactions' PerformanceMetrics instead.
+- **Duplicates count.** A reaction's record count includes any re-delivered
+  duplicates, so a crash run can reach its expected count early.
+- **One baseline pair.** The overhead compares two single runs, so it
+  includes run-to-run noise.

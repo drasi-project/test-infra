@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HELPERS = str(Path(__file__).with_name("server_metrics.sh"))
+TOOL_DIR = str(Path(__file__).parent)
 
 SERVER_YAML = """\
 apiVersion: drasi.io/v1
@@ -174,6 +175,42 @@ class HelpersTest(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("finished", done.stdout)
+
+    def test_warns_when_the_recovery_baseline_has_no_summary(self):
+        done = self.bash('if sm_init "$ART" "$LOGS" 8090; then echo accepted; fi\n',
+                         env=f'RECOVERY_BASELINE="{self.root}/nowhere"')
+        self.assertIn(f"WARNING: RECOVERY_BASELINE={self.root}/nowhere has no summary.json", done.stdout)
+        self.assertEqual(done.stdout.strip().splitlines()[-1], "accepted")
+
+    def test_summarizes_against_the_baseline_and_adds_the_recovery_section(self):
+        from test_recovery import baseline_summary
+        base = self.root / "base" / "server_metrics"
+        base.mkdir(parents=True)
+        (base / "summary.json").write_text(json.dumps(baseline_summary()))
+        step = self.root / "step.md"
+        done = self.bash(
+            'sm_init "$ART" "$LOGS" 8090\n'
+            f'PYTHONPATH="{TOOL_DIR}" python3 -c "import sys, test_recovery as r, test_summarize as s; '
+            'r.write_crash_run(s.Run(sys.argv[1]))" "$ART"\n'
+            'SM_ACTIVE=1\nprintf "## E2E\\n" > "$ART/summary.md"\n'
+            'sm_summarize "$ART"\nsm_recovery_markdown "$ART/summary.md"\n'
+            'sm_recovery_markdown "$ART/missing.md"\necho finished\n',
+            env=f'RECOVERY_BASELINE="{self.root / "base"}"; GITHUB_STEP_SUMMARY="{step}"')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("finished", done.stdout)
+        summary = json.loads((self.artifacts / "server_metrics" / "summary.json").read_text())
+        self.assertEqual(summary["recovery"]["overhead"]["window_s"]["delta"], 4.5)
+        self.assertIn("**Recovery time: 12.0 s**", (self.artifacts / "summary.md").read_text(encoding="utf-8"))
+        self.assertIn("<!-- recovery -->", step.read_text(encoding="utf-8"))
+        self.assertFalse((self.artifacts / "missing.md").exists())
+
+    def test_a_broken_summary_does_not_stop_the_driver(self):
+        done = self.bash('sm_init "$ART" "$LOGS" 8090\nSM_ACTIVE=1\nmkdir -p "$ART/server_metrics"\n'
+                         'echo "{" > "$ART/server_metrics/summary.json"\nprintf "x\\n" > "$ART/summary.md"\n'
+                         'sm_recovery_markdown "$ART/summary.md"\necho finished\n')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("finished", done.stdout)
+        self.assertIn("WARNING: could not add the recovery section", done.stdout)
 
 
 if __name__ == "__main__":

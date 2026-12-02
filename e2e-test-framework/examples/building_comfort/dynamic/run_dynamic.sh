@@ -1253,17 +1253,36 @@ patch_configs() {
 # profile is active (SERVER_PERSIST_INDEX=true).
 #
 # safe_id = "id-" + lowercase hex of each instance-id byte (server's
-# instance_storage_key). We compute it from the instance id in the CI yaml and
-# also scan any data dirs the server already created, for robustness.
+# instance_storage_key). We compute it from the instance id in the CI yaml (the
+# first entry of its top-level `instances:` list) and also scan any data dirs
+# the server already created, for robustness.
 prepare_rocksdb_index_dirs() {
     [[ "$SERVER_PERSIST_INDEX" == "true" ]] || return 0
     local iid hex safe
-    iid="$(grep -E '^id:' "$DRASI_CFG_CI" | head -1 | sed -E 's/^id:[[:space:]]*//; s/^["'\'']//; s/["'\'']$//; s/[[:space:]]+$//')"
+    # awk, not grep: a lookup that finds nothing must not stop this set -e
+    # driver (#110), it only skips the pre-create. List items may sit at
+    # column 0: the server writes them that way when persistConfig rewrites
+    # the file, which a crash restart then reads.
+    iid="$(awk '
+        /^instances:/ { inside = 1; next }
+        inside && /^[^[:space:]#-]/ { exit }
+        inside && /^[[:space:]]*-[[:space:]]/ {
+            if (sub(/^[[:space:]]*-[[:space:]]+id:[[:space:]]*/, "")) {
+                sub(/[[:space:]]+#.*$/, "")
+                sub(/[[:space:]]+$/, "")
+                gsub(/^["'\'']|["'\'']$/, "")
+                print
+            }
+            exit
+        }
+    ' "$DRASI_CFG_CI" 2>/dev/null)" || iid=""
     if [[ -n "$iid" ]]; then
         hex="$(printf '%s' "$iid" | od -An -v -tx1 | tr -d ' \n')"
         safe="id-$hex"
         mkdir -p "$WORK_DIR/data/$safe/index"
         log "Pre-created RocksDB index dir: $WORK_DIR/data/$safe/index (instance '$iid')"
+    else
+        log "WARNING: no instance id found under instances: in $DRASI_CFG_CI; not pre-creating its RocksDB index dir"
     fi
     # Belt-and-suspenders: create an `index` sibling for every data dir the
     # server has already materialized (e.g. the WAL dir's <safe_id> parent).

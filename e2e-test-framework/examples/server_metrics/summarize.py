@@ -32,6 +32,7 @@ from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
 from pathlib import Path
 
+import recovery
 from exposition import family_of, parse
 
 MIB = 1048576
@@ -459,6 +460,7 @@ def build_summary(folder, perf_root=None):
         "counters": counters,
         "gauges": gauges,
         "crash": crash_block(events, attempts, lifetimes),
+        "recovery": recovery.recovery_block(events, lifetimes, perf, window, meta, component_names(lifetimes)[0]),
     }
 
 

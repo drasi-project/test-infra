@@ -46,6 +46,21 @@
 #   TIMEOUT_SECS          Max seconds to wait for the completion signal.
 #                         Default: 1800
 #   POLL_INTERVAL_SECS    Seconds between status polls. Default: 10
+#   DRASI_AUTOINSTALL_PLUGINS  true|false. Default: false when built plugins sit
+#                         next to DRASI_SERVER_BIN (plugins/*.dylib or *.so), so
+#                         a local server loads them directly instead of pulling
+#                         them from the registry; otherwise true.
+#   TEST_SERVICE_BIN      Pre-built test-service binary. Default: cargo run.
+#   SERVER_TELEMETRY      on|off. Default: on, which keeps the config's telemetry
+#                         block and scrapes Drasi Server's Prometheus /metrics
+#                         for the whole run into $ARTIFACTS_DIR/server_metrics/
+#                         (see examples/server_metrics/README.md); off removes
+#                         the block and scrapes nothing.
+#   METRICS_ENDPOINT      Scrape URL. Default: http://127.0.0.1:$DRASI_ADMIN_PORT/metrics
+#   METRICS_SCRAPE_INTERVAL_SECS  Seconds between scrapes. Default: 2
+#   DRASI_SERVER_DIR / DRASI_CORE_DIR  drasi-server / drasi-core checkouts whose
+#                         commits label the metrics. Default: the checkout that
+#                         holds DRASI_SERVER_BIN, and ../drasi-core next to it.
 #   ARTIFACTS_DIR         Where to copy outputs. Default: ./ci_artifacts
 #   WORK_DIR              Scratch dir. Default: ./.ci_work
 
@@ -83,11 +98,17 @@ mkdir -p "$WORK_DIR" "$LOG_DIR" "$ARTIFACTS_DIR"
 
 DRASI_PID=""
 SERVICE_PID=""
+# How the completion wait failed, for the server-metrics load window.
+LOAD_END_HOW="error"
 # Human-readable description of where DRASI_SERVER_BIN came from (release tag,
 # source build, or preset). Surfaced in the step summary for result labeling.
 DRASI_BUILD_SOURCE=""
 
 log() { echo "[ci] $*"; }
+
+# Server metrics collection (sm_* helpers).
+# shellcheck source=../../../server_metrics/server_metrics.sh
+source "$REPO_ROOT/e2e-test-framework/examples/server_metrics/server_metrics.sh"
 
 cleanup() {
     local exit_code=$?
@@ -104,6 +125,11 @@ cleanup() {
             kill -KILL "$pid" 2>/dev/null
         fi
     done
+    # The scraper outlives the server so shutdown is covered. Summarize before
+    # the logs are copied so a summary error still lands in logs/scraper.log.
+    sm_event server_stopped
+    sm_stop
+    sm_summarize "$DATA_CACHE"
 
     # Best-effort artifact collection.
     [[ -d "$DATA_CACHE" ]] && { rm -rf "$ARTIFACTS_DIR/test_data_cache"; cp -R "$DATA_CACHE" "$ARTIFACTS_DIR/test_data_cache" 2>/dev/null; }
@@ -225,6 +251,22 @@ patch_configs() {
     log "Patching drasi_server_config.yaml admin port -> $DRASI_ADMIN_PORT"
     sed -E "s/^port:[[:space:]]*8080\$/port: ${DRASI_ADMIN_PORT}/" "$DRASI_CFG_SRC" > "$DRASI_CFG_CI"
     grep -E '^(host|port):' "$DRASI_CFG_CI"
+    # Built plugins next to the server binary (a local build) are loaded
+    # directly; resolving them from the registry needs network and adds startup
+    # time. A downloaded release has none, so autoInstallPlugins stays on.
+    local autoinstall="${DRASI_AUTOINSTALL_PLUGINS:-}"
+    if [[ -z "$autoinstall" && -n "${DRASI_SERVER_BIN:-}" ]]; then
+        local plugins_dir; plugins_dir="$(dirname "$DRASI_SERVER_BIN")/plugins"
+        if compgen -G "$plugins_dir/*.dylib" >/dev/null 2>&1 || compgen -G "$plugins_dir/*.so" >/dev/null 2>&1; then
+            autoinstall=false
+            log "Local plugins found in $plugins_dir; disabling autoInstallPlugins"
+        fi
+    fi
+    if [[ "$autoinstall" == "false" ]]; then
+        sed -E 's/^autoInstallPlugins:[[:space:]]*true[[:space:]]*$/autoInstallPlugins: false/' \
+            "$DRASI_CFG_CI" > "$DRASI_CFG_CI.tmp" && mv "$DRASI_CFG_CI.tmp" "$DRASI_CFG_CI"
+    fi
+    sm_apply_telemetry_switch "$DRASI_CFG_CI"
 
     log "Patching config.json: delete_on_start/stop=false, data_store_path=$DATA_CACHE, source_path=$SCRIPT_DIR/dev_repo"
     jq --arg cache "$DATA_CACHE" --arg srcroot "$SCRIPT_DIR/dev_repo" \
@@ -247,11 +289,20 @@ start_drasi_server() {
     log "Starting drasi-server"
     (
         cd "$SCRIPT_DIR"
-        "$DRASI_SERVER_BIN" --config "$DRASI_CFG_CI" \
+        # exec so DRASI_PID is the server itself: cleanup's kill then stops it
+        # rather than only this wrapper subshell (bash 3.2 does not exec the
+        # last command of a subshell on its own).
+        exec "$DRASI_SERVER_BIN" --config "$DRASI_CFG_CI" \
             > "$LOG_DIR/drasi-server.log" 2>&1
     ) &
     DRASI_PID=$!
     log "drasi-server pid=$DRASI_PID"
+    sm_start --scenario stock_market --variant drasi_server_http_grpc_join \
+        --server-bin "$DRASI_SERVER_BIN" --server-source "$DRASI_BUILD_SOURCE" \
+        --server-ref "$DRASI_SERVER_REF" --repo-root "$REPO_ROOT" \
+        --config "base_config=$(basename "$DRASI_CFG_SRC")" \
+        --config "test_config=$(basename "$TEST_CFG_SRC")"
+    sm_event server_started pid="$DRASI_PID"
     if ! wait_for_port 127.0.0.1 "$DRASI_HTTP_PORT" "drasi-server HTTP source"; then
         log "--- drasi-server.log (last 200 lines) ---"
         tail -n 200 "$LOG_DIR/drasi-server.log" || true
@@ -264,16 +315,29 @@ start_drasi_server() {
         log "--- end drasi-server.log ---"
         return 1
     fi
+    sm_event server_healthy
 }
 
 start_test_service() {
-    log "Building & starting test-service"
-    (
-        cd "$REPO_ROOT/e2e-test-framework"
-        RUST_LOG='info,drasi_core::query::continuous_query=error,drasi_core::path_solver=error' \
-        cargo run --release --manifest-path "test-service/Cargo.toml" -- --config "$TEST_CFG_CI" \
-            > "$LOG_DIR/test-service.log" 2>&1
-    ) &
+    local rust_log='info,drasi_core::query::continuous_query=error,drasi_core::path_solver=error'
+    sm_event load_started
+    if [[ -n "${TEST_SERVICE_BIN:-}" ]]; then
+        log "Starting pre-built test-service: $TEST_SERVICE_BIN"
+        (
+            cd "$REPO_ROOT/e2e-test-framework"
+            export RUST_LOG="$rust_log"
+            exec "$TEST_SERVICE_BIN" --config "$TEST_CFG_CI" \
+                > "$LOG_DIR/test-service.log" 2>&1
+        ) &
+    else
+        log "Building & starting test-service"
+        (
+            cd "$REPO_ROOT/e2e-test-framework"
+            RUST_LOG="$rust_log" \
+            cargo run --release --manifest-path "test-service/Cargo.toml" -- --config "$TEST_CFG_CI" \
+                > "$LOG_DIR/test-service.log" 2>&1
+        ) &
+    fi
     SERVICE_PID=$!
     log "test-service pid=$SERVICE_PID"
     if ! wait_for_port 127.0.0.1 "$TEST_SERVICE_PORT" "test-service API" 600; then
@@ -350,6 +414,7 @@ wait_for_completion_signal() {
         sleep "$POLL_INTERVAL_SECS"
     done
 
+    LOAD_END_HOW=timeout
     log "ERROR: completion signal not observed within ${TIMEOUT_SECS}s"
     log "--- test-service.log (last 100 lines) ---"
     tail -n 100 "$log_file" || true
@@ -469,16 +534,19 @@ write_step_summary() {
 }
 
 download_drasi_server
+sm_init "$ARTIFACTS_DIR" "$LOG_DIR" "$DRASI_ADMIN_PORT" || exit 1
 patch_configs
 start_drasi_server
 start_test_service
 
 poll_rc=0
 if wait_for_completion_signal; then
+    sm_event load_ended how=marker
     for id in $TEST_REACTION_IDS; do
         fetch_final_reaction_state "$id" || poll_rc=1
     done
 else
+    sm_event load_ended how="$LOAD_END_HOW"
     poll_rc=1
 fi
 print_summary

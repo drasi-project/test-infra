@@ -27,6 +27,7 @@
                                       "kind": "Http",
                                       "url": "http://localhost",
                                       "port": 9000,
+                                      "endpoint": "/sources/df49e2f6-3cda-59e6-b25a-259dbe01e0fd/events",
                                       "timeout_seconds": 60,
                                       "batch_events": true
                                   },
@@ -86,7 +87,7 @@
                                       "timeout_seconds": 60,
                                       "batch_events": false,
                                       "tls": false,
-                                      "source_id": "watchlist-db"
+                                      "source_id": "0d9d5c66-cee1-5ad8-9e51-e4b561821303"
                                   },
                                   {
                                       "kind": "JsonlFile",

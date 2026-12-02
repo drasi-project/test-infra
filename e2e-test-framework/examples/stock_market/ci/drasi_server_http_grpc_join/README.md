@@ -86,12 +86,23 @@ its query state from them.
 
   In either case the `source/http`, `source/grpc`, `reaction/http`, and
   `reaction/log` plugins are fetched automatically
-  (`autoInstallPlugins: true`).
+  (`autoInstallPlugins: true`), unless built plugins sit next to the binary
+  (`plugins/*.dylib` or `*.so`, as in a local drasi-server build), which are
+  then loaded directly.
 - This repository buildable via `cargo build --release`.
 
 ## Running locally
 
 ```bash
+./run_test_ci.sh
+```
+
+To use a local drasi-server build and a prebuilt test-service instead of
+downloading the server and building the test-service with `cargo run`:
+
+```bash
+DRASI_SERVER_BIN=~/drasi-server/target/release/drasi-server \
+TEST_SERVICE_BIN="$PWD/../../../../target/release/test-service" \
 ./run_test_ci.sh
 ```
 
@@ -109,6 +120,16 @@ The CI script will:
 
 Artifacts (logs, captured JSONL, reaction state) land in
 `./ci_artifacts/`.
+
+## Server metrics
+
+`drasi_server_config.yaml` turns on Drasi Server telemetry (Prometheus
+`/metrics` on the admin port, with process CPU and memory). The runner scrapes
+it every 2 s for the whole run into `./ci_artifacts/server_metrics/`: raw
+samples, driver events, run labels and a `summary.json` with the load window's
+peak and average memory and average CPU in cores. `SERVER_TELEMETRY=off` removes
+the block (needed for a drasi-server without telemetry support) and scrapes
+nothing. Details: [examples/server_metrics/README.md](../../../server_metrics/README.md).
 
 ## Running in CI against a drasi-server branch or fork
 

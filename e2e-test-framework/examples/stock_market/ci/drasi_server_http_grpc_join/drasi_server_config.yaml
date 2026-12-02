@@ -41,12 +41,25 @@ plugins:
   - ref: reaction/http
   - ref: reaction/log
 
+# Server telemetry (#107): Prometheus metrics, including process CPU/memory, on
+# the admin port at /metrics. run_test_ci.sh scrapes them into
+# $ARTIFACTS_DIR/server_metrics/; SERVER_TELEMETRY=off removes this block.
+telemetry:
+  profile: basic
+  metrics:
+    backend: prometheus
+    processMetrics: true
+
 instances:
   - id: stock-market-watchlist-join
+    # Sources have fixed UUIDs because the server addresses them by UUID: the
+    # test framework's HTTP dispatcher posts to /sources/<uuid>/events and its
+    # gRPC dispatcher sends the UUID as source_id (see config.json).
     sources:
   # HTTP webhook source receiving the StockTrade tick stream.
       - kind: http
-        id: stock-trades-db
+        name: stock-trades-db
+        id: df49e2f6-3cda-59e6-b25a-259dbe01e0fd
         autoStart: true
         host: "0.0.0.0"
         port: 9000
@@ -54,7 +67,8 @@ instances:
 
   # gRPC source receiving WatchlistItem inserts/updates/deletes.
       - kind: grpc
-        id: watchlist-db
+        name: watchlist-db
+        id: 0d9d5c66-cee1-5ad8-9e51-e4b561821303
         autoStart: true
         host: "0.0.0.0"
         port: 50051
@@ -67,7 +81,7 @@ instances:
   # and any Stock (from stock-trades-db) that share the same `symbol`.
   # The query reacts to both stock ticks (price/volume updates) AND
   # watchlist edits (add/remove/modify entries).
-      - id: watchlist-prices
+      - name: watchlist-prices
         autoStart: true
         queryLanguage: Cypher
         inputs:

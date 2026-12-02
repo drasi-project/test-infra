@@ -1260,10 +1260,12 @@ prepare_rocksdb_index_dirs() {
     [[ "$SERVER_PERSIST_INDEX" == "true" ]] || return 0
     local iid hex safe
     # awk, not grep: a lookup that finds nothing must not stop this set -e
-    # driver (#110), it only skips the pre-create.
+    # driver (#110), it only skips the pre-create. List items may sit at
+    # column 0: the server writes them that way when persistConfig rewrites
+    # the file, which a crash restart then reads.
     iid="$(awk '
         /^instances:/ { inside = 1; next }
-        inside && /^[^[:space:]#]/ { exit }
+        inside && /^[^[:space:]#-]/ { exit }
         inside && /^[[:space:]]*-[[:space:]]/ {
             if (sub(/^[[:space:]]*-[[:space:]]+id:[[:space:]]*/, "")) {
                 sub(/[[:space:]]+#.*$/, "")

@@ -45,6 +45,13 @@ run_case quoted "$directory/quoted.yaml"
 # Hex of "other-instance".
 [[ -d "$work/data/id-6f746865722d696e7374616e6365/index" ]] || fail "quoted: no index dir for other-instance"
 
+# With persistConfig on, the server rewrites the config with list items at
+# column 0, and a crash restart reads that rewritten file.
+printf 'persistConfig: true\ninstances:\n- id: building-comfort-dynamic\n  persistIndex: true\n  sources:\n  - kind: http\n    id: 88150538-3ccd-5df7-8f60-d172aba47194\n' \
+    > "$directory/server-written.yaml"
+run_case server-written "$directory/server-written.yaml"
+[[ -d "$work/$DEFAULT_INDEX_DIR" ]] || fail "server-written: $DEFAULT_INDEX_DIR was not created: $output"
+
 printf 'apiVersion: drasi.io/v1\ninstances: []\nidentityProviders:\n  - id: not-an-instance\n' > "$directory/no-id.yaml"
 for cfg in "$directory/no-id.yaml" "$directory/missing.yaml"; do
     name="$(basename "$cfg" .yaml)"

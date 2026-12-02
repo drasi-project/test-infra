@@ -43,10 +43,14 @@ plugins:
 
 instances:
   - id: stock-market-watchlist-join
+    # Sources have fixed UUIDs because the server addresses them by UUID: the
+    # test framework's HTTP dispatcher posts to /sources/<uuid>/events and its
+    # gRPC dispatcher sends the UUID as source_id (see config.json).
     sources:
   # HTTP webhook source receiving the StockTrade tick stream.
       - kind: http
-        id: stock-trades-db
+        name: stock-trades-db
+        id: df49e2f6-3cda-59e6-b25a-259dbe01e0fd
         autoStart: true
         host: "0.0.0.0"
         port: 9000
@@ -54,7 +58,8 @@ instances:
 
   # gRPC source receiving WatchlistItem inserts/updates/deletes.
       - kind: grpc
-        id: watchlist-db
+        name: watchlist-db
+        id: 0d9d5c66-cee1-5ad8-9e51-e4b561821303
         autoStart: true
         host: "0.0.0.0"
         port: 50051

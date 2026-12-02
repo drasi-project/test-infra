@@ -298,6 +298,14 @@ DRASI_BUILD_SOURCE=""
 
 log() { echo "[dyn] $*"; }
 
+# Drasi Server addresses components by UUID and keeps the readable id as `name`.
+# The component files and recovery goldens keep the readable ids, so derive a
+# fixed UUID from the kind and readable id: every run uses the same identities,
+# which keeps reaction output reproducible.
+component_uuid() {
+    python3 -c 'import sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "drasi-test-infra/building_comfort/" + sys.argv[1] + "/" + sys.argv[2]))' "$1" "$2"
+}
+
 MEM_MONITOR_PID=""
 
 # Background memory sampler (#78 1m-preset diagnostics). Large bootstrap presets
@@ -1190,6 +1198,24 @@ patch_configs() {
     if [[ "$SELECTED_QUERIES" != "$all_queries" ]]; then
         log "Query selection: kept [$SELECTED_QUERIES]; dropped deselected reactions/subscriptions from test-service config"
     fi
+
+    # The server's HTTP source serves /sources/<component UUID>/events, and its
+    # gRPC source takes the component UUID as source_id (which also names the
+    # namespace of relation endpoints). Point the dispatchers at the fixed
+    # source UUID that apply_server_components creates the source with.
+    local src_name src_uuid
+    src_name="$(jq -r '.id' "$COMPONENTS_DIR/$SERVER_SOURCE_FILE")"
+    src_uuid="$(component_uuid source "$src_name")"
+    patched="$(jq --arg name "$src_name" --arg uuid "$src_uuid" '
+        ( .data_store.test_repos[]?.local_tests[]?.sources[]?
+            | select(.test_source_id == $name)
+            | .source_change_dispatchers[]? )
+          |= ( if .kind == "Http" then .endpoint = ("/sources/" + $uuid + "/events")
+               elif .kind == "Grpc" then .source_id = $uuid
+               else . end )
+    ' "$TEST_CFG_CI")"
+    printf '%s\n' "$patched" > "$TEST_CFG_CI"
+    log "Source dispatchers for '$src_name' address component $src_uuid"
 }
 
 # Pre-create the RocksDB index base directory. The server's built-in RocksDB
@@ -1591,6 +1617,11 @@ apply_server_components() {
             '.durability = {enabled: true, max_events: $me}')"
         log "Enabled source WAL durability for persistent index (max_events=$WAL_MAX_EVENTS)"
     fi
+    local src_name src_uuid
+    src_name="$(printf '%s' "$src_body" | jq -r '.id')"
+    src_uuid="$(component_uuid source "$src_name")"
+    src_body="$(printf '%s' "$src_body" | jq --arg uuid "$src_uuid" '.name = .id | .id = $uuid')"
+    log "  -> source $src_name (id=$src_uuid)"
     drasi_apply "/sources" "$src_body"
 
     log "Applying queries from $SERVER_QUERIES_FILE (query tuning '$QUERY_TUNING')"
@@ -1598,12 +1629,7 @@ apply_server_components() {
     while IFS= read -r q; do
         [[ -z "$q" ]] && continue
         local qid; qid="$(printf '%s' "$q" | jq -r '.id')"
-        # queries.json keeps the readable query id because the recovery goldens
-        # fingerprint it. The server now takes that as `name` and requires `id`
-        # to be a UUID, so send a UUID derived from the name: the same on every
-        # run, which keeps reaction output reproducible.
-        local q_uuid
-        q_uuid="$(python3 -c 'import sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "drasi-test-infra/building_comfort/query/" + sys.argv[1]))' "$qid")"
+        local q_uuid; q_uuid="$(component_uuid query "$qid")"
         # Apply the query-tuning preset (camelCase; the server DTO uses
         # rename_all=camelCase + deny_unknown_fields, so exact casing matters).
         local q_body

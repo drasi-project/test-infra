@@ -212,6 +212,18 @@ class HelpersTest(unittest.TestCase):
         self.assertIn("finished", done.stdout)
         self.assertIn("WARNING: could not add the recovery section", done.stdout)
 
+    def test_a_summary_md_left_by_an_earlier_run_is_not_touched(self):
+        from test_recovery import with_overhead
+        (self.root / "summary.json").write_text(json.dumps(with_overhead()))
+        done = self.bash(
+            'sm_init "$ART" "$LOGS" 8090\nSM_ACTIVE=1\nmkdir -p "$ART/server_metrics"\n'
+            'printf "## earlier run\\n" > "$ART/summary.md"\ntouch -t 202001010000 "$ART/summary.md"\n'
+            f'cp "{self.root}/summary.json" "$ART/server_metrics/summary.json"\n'
+            'echo "{}" > "$ART/server_metrics/meta.json"\n'
+            'sm_recovery_markdown "$ART/summary.md"\necho finished\n')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.artifacts / "summary.md").read_text(), "## earlier run\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1331,6 +1331,9 @@ start_drasi_server() {
 # Begin scraping /metrics with this run's labels (a no-op with telemetry off).
 # Called as soon as the server is launched so its boot is covered.
 start_server_metrics() {
+    # Settings a crash run forces, recorded so a mismatched baseline shows up.
+    local persist_config
+    persist_config="$(awk '/^persistConfig:/ {print $2; exit}' "$DRASI_CFG_CI" 2>/dev/null || true)"
     sm_start --scenario building_comfort --variant "${VARIANT:-dynamic}" \
         --server-bin "$DRASI_SERVER_BIN" --server-source "$DRASI_BUILD_SOURCE" \
         --server-ref "$DRASI_SERVER_REF" --core-ref "$DRASI_CORE_REF" --repo-root "$REPO_ROOT" \
@@ -1346,6 +1349,8 @@ start_server_metrics() {
         --config "bootstrap_size=$BOOTSTRAP_SIZE" \
         --config "queries=$SELECTED_QUERIES" \
         --config "outbox_capacity=${OUTBOX_CAPACITY:-}" \
+        --config "persist_config=$persist_config" \
+        --config "server_rust_log=${DRASI_RUST_LOG:-info}" \
         --config "plugin_tag=$DRASI_PLUGIN_TAG"
 }
 

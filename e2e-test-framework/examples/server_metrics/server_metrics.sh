@@ -175,10 +175,12 @@ sm_summarize() {
 
 # For a crash run, put the Recovery section from summary.json into the driver's
 # summary.md (replacing an earlier copy) and append it to GITHUB_STEP_SUMMARY.
-# Does nothing when either file is missing.
+# Does nothing when either file is missing, or when summary.md predates this
+# run's meta.json (an interrupted run leaves the previous run's summary.md).
 sm_recovery_markdown() {
     local summary_md="$1"
-    [[ "$SM_ACTIVE" == 1 && -s "$SM_DIR/summary.json" && -s "$summary_md" ]] || return 0
+    [[ "$SM_ACTIVE" == 1 && -s "$SM_DIR/summary.json" && -s "$summary_md" \
+        && ! "$SM_DIR/meta.json" -nt "$summary_md" ]] || return 0
     python3 "$SM_TOOL_DIR/recovery.py" markdown "$SM_DIR/summary.json" --into "$summary_md" \
         ${GITHUB_STEP_SUMMARY:+--also-append "$GITHUB_STEP_SUMMARY"} >> "$SM_LOG_FILE" 2>&1 \
         || sm_log "WARNING: could not add the recovery section to $summary_md (see $SM_LOG_FILE)"

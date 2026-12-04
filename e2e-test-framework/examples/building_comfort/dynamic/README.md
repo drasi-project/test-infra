@@ -142,7 +142,9 @@ A `CRASH_INJECT=drain` run also gets a Recovery section at the end of
 - when the server was healthy again;
 - when each query's backlog drained, and when each reaction caught up;
 - gaps, recovery triggers, dedup skips and the outbox size at the crash;
-- with `RECOVERY_BASELINE`, the overhead against that no-crash run.
+- with `RECOVERY_BASELINE`, the overhead against that no-crash run, measured
+  from the crash onward: the time to finish after the SIGKILL against the time
+  the baseline needed for the same remaining work.
 
 | Env var | Default | Meaning |
 | --- | --- | --- |

@@ -6,17 +6,25 @@ crash_sigkill. All times are seconds after the SIGKILL.
 
 * Caught up: a test-service reaction has caught up when it receives its last
   expected record, i.e. its PerformanceMetrics stop in a run that ended by the
-  completion marker. The recovery time is the slowest reaction's. A run ended
-  by settle, timeout or error has none.
+  completion marker. The recovery time is the slowest reaction's. A run that
+  did not end by the marker (settle, timeout, error, or interrupted before
+  load_ended) has none.
 * Breakdown: when the server answered /health again, and when each query's
   processed-event count stopped rising (its backlog drained, to within one
   scrape interval).
 * Per server reaction: the first checkpoint lag scraped after the restart (an
   upper bound on the backlog replayed from the outbox), and the gaps, recovery
   triggers and dedup skips counted by the restarted server.
-* Per query: the outbox entries at the last scrape before the SIGKILL.
-* Overhead: with a no-crash baseline's summary.json, the load window and the
-  CPU-seconds in it, crash run minus baseline, plus the labels that differ.
+* Per query: the outbox entries and processed-event count at the last scrape
+  before the SIGKILL.
+* Overhead, against a no-crash baseline's summary.json:
+  - after the crash: the time the crash run needed after the SIGKILL against
+    the time the baseline needed for the same remaining work (each reaction's
+    query aligned on its processed-event count at the crash, using the
+    baseline's `progress`). The run-level number is the reaction that caught up
+    last;
+  - the whole load window and the CPU-seconds in it, crash run minus baseline;
+  - the run labels that differ.
 
 The restarted process reports a whole-second process start that can precede
 the SIGKILL, so the post-crash lifetime is chosen by its first scrape.
@@ -100,19 +108,31 @@ def outbox_at_crash(pre, query, kill):
     return None, None
 
 
+def processed_points(life, query):
+    """[(t, total)] of the query's processed-event count at each scrape of `life`,
+    summed over phase."""
+    totals = {}
+    for _, ts, vs in matching(life, PROCESSED, query_id=query):
+        for t, v in zip(ts, vs):
+            totals[t] = totals.get(t, 0.0) + v
+    return sorted(totals.items())
+
+
+def processed_at_crash(pre, query, kill):
+    before = [total for t, total in processed_points(pre, query) if t <= kill]
+    return before[-1] if before else None
+
+
 def backlog_drained_at(post, query):
     """First scrape from which the query's processed-event count no longer rose,
     or None when it was still rising at the restarted server's last scrape."""
-    totals = {}
-    for _, ts, vs in matching(post, PROCESSED, query_id=query):
-        for t, v in zip(ts, vs):
-            totals[t] = totals.get(t, 0.0) + v
-    if not totals:
+    points = processed_points(post, query)
+    if not points:
         return None
-    times = sorted(totals)
-    if len(times) >= 2 and totals[times[-1]] != totals[times[-2]]:
+    final = points[-1][1]
+    if len(points) >= 2 and points[-2][1] != final:
         return None
-    return next(t for t in times if totals[t] == totals[times[-1]])
+    return next(t for t, total in points if total == final)
 
 
 def last_total(found):
@@ -140,26 +160,35 @@ def server_reaction(post, reaction, query, kill, names):
     }
 
 
+def reaction_name(metrics):
+    """The test-service reaction id: the last part of test_run_reaction_id."""
+    return str(metrics.get("test_run_reaction_id") or "").rsplit(".", 1)[-1]
+
+
 def reaction_statuses(perf, kill, how):
+    """Caught up only in a run that ended by the completion marker: otherwise a
+    reaction that never caught up may simply have no PerformanceMetrics."""
+    ended = f"run ended by {how}" if how else "no load_ended event (run interrupted?)"
     rows = []
     for metrics in perf:
         end = metrics["end_time_ns"] / 1e9
-        row = {"reaction": str(metrics.get("test_run_reaction_id") or "").rsplit(".", 1)[-1],
+        row = {"reaction": reaction_name(metrics),
                "records": metrics.get("record_count"), "status": "caught_up", "caught_up_s": None, "note": None}
         if end <= kill:
             row["status"] = "finished_before_crash"
-        elif how not in (None, "marker"):
-            row.update(status="not_caught_up", note=f"run ended by {how}")
+        elif how != "marker":
+            row.update(status="not_caught_up", note=ended)
         else:
             row["caught_up_s"] = seconds(end - kill)
         rows.append(row)
     return sorted(rows, key=lambda row: row["reaction"])
 
 
-def recovery_time(rows, how):
+def recovery_time(rows):
     caught = [row["caught_up_s"] for row in rows if row["status"] == "caught_up"]
-    if any(row["status"] == "not_caught_up" for row in rows):
-        return None, f"run ended by {how}"
+    stuck = next((row["note"] for row in rows if row["status"] == "not_caught_up"), None)
+    if stuck:
+        return None, stuck
     if not rows:
         return None, "no reaction metrics"
     if not caught:
@@ -174,9 +203,9 @@ def recovery_block(events, lifetimes, perf, window, meta, names):
         return None
     healthy = next((e["t"] for e in events if e.get("event") == "server_healthy" and e["t"] > kill), None)
     pre, post = split_lifetimes(lifetimes, kill)
-    how = window.get("how") if window else None
-    rows = reaction_statuses(perf, kill, how)
-    time, note = recovery_time(rows, how)
+    load_ended = next((e for e in reversed(events) if e.get("event") == "load_ended"), None)
+    rows = reaction_statuses(perf, kill, load_ended.get("how") if load_ended else None)
+    time, note = recovery_time(rows)
     capacity = (meta.get("config") or {}).get("outbox_capacity")
 
     queries = []
@@ -187,6 +216,7 @@ def recovery_block(events, lifetimes, perf, window, meta, names):
             "query_name": names.get(query, query), "query_id": query,
             "outbox_entries_at_crash": count(outbox), "outbox_scrape_age_s": seconds(age),
             "outbox_capacity": capacity,
+            "processed_at_crash": count(processed_at_crash(pre, query, kill)),
             "backlog_drained_s": seconds(drained - kill) if drained is not None else None,
             "reactions": sorted((server_reaction(post, reaction, query, kill, names) for reaction in reactions),
                                 key=lambda row: row["reaction_name"]),
@@ -199,6 +229,27 @@ def recovery_block(events, lifetimes, perf, window, meta, names):
         "recovery_time_s": time, "recovery_time_note": note,
         "reactions": rows, "queries": queries, "overhead": None,
     }
+
+
+def progress_block(lifetimes, perf, names):
+    """What a later crash run needs to align against this run as its baseline:
+    each query's processed-event count per scrape (a later server lifetime is
+    offset by the previous lifetime's last count) and each reaction's stop."""
+    queries = sorted({dict(labels).get("query_id") for life in lifetimes for name, labels in life.series
+                      if name == PROCESSED} - {None})
+    rows = []
+    for query in queries:
+        points, offset = [], 0.0
+        for life in lifetimes:
+            life_points = processed_points(life, query)
+            points += [[round(t, 3), int(round(offset + total))] for t, total in life_points]
+            if life_points:
+                offset += life_points[-1][1]
+        rows.append({"query_name": names.get(query, query), "query_id": query, "points": points})
+    reactions = [{"reaction": reaction_name(metrics), "end": round(metrics["end_time_ns"] / 1e9, 3),
+                  "records": metrics.get("record_count")} for metrics in perf]
+    return {"queries": sorted(rows, key=lambda row: row["query_name"]),
+            "reactions": sorted(reactions, key=lambda row: row["reaction"])}
 
 
 def resolve_baseline(path):
@@ -219,7 +270,8 @@ def label_at(labels, path):
 
 def label_mismatches(crash, baseline):
     configs = [labels.get("config") if isinstance(labels.get("config"), dict) else {} for labels in (crash, baseline)]
-    keys = (set(configs[0]) | set(configs[1])) - {"crash_inject"}
+    # Every crash run sets these by design, so they would flag on every proper pair.
+    keys = (set(configs[0]) | set(configs[1])) - {"crash_inject", "persist_config"}
     paths = sorted(list(LABEL_PATHS) + [f"config.{key}" for key in keys])
     return [{"label": path, "crash": label_at(crash, path), "baseline": label_at(baseline, path)}
             for path in paths if label_at(crash, path) != label_at(baseline, path)]
@@ -237,10 +289,67 @@ def compare(crash, baseline):
             "delta_pct": round(100 * delta / baseline, 1) if baseline else None}
 
 
+def reached_at(points, count):
+    """When a [[t, processed], ...] curve first reached `count`, interpolated
+    between scrapes; None if it never did."""
+    if count is None:
+        return None
+    previous = None
+    for t, processed in points:
+        if processed >= count:
+            if previous is None or processed == count:
+                return round(float(t), 3)
+            t0, before = previous
+            return round(t0 + (t - t0) * (count - before) / (processed - before), 3)
+        previous = (t, processed)
+    return None
+
+
+AFTER_KEYS = ("reaction", "processed_at_crash", "baseline_reached_at", "crash_s", "baseline_s", "delta",
+              "delta_pct", "note")
+
+
+def after_crash_block(summary, baseline):
+    """The time each caught-up reaction needed after the SIGKILL against the time
+    the baseline needed for the same remaining work; the top level is the
+    reaction that caught up last."""
+    empty = {**dict.fromkeys(AFTER_KEYS), "by_reaction": []}
+    progress = baseline.get("progress")
+    if not isinstance(progress, dict):
+        return {**empty, "note": "baseline summary.json has no progress; re-run summarize.py on it"}
+    block = summary.get("recovery") or {}
+    caught = [row for row in block.get("reactions") or [] if row.get("status") == "caught_up"]
+    if not caught:
+        return {**empty, "note": "no reaction caught up after the crash"}
+    processed = {query["query_name"]: query.get("processed_at_crash") for query in block.get("queries") or []}
+    points = {query.get("query_name"): query.get("points") or [] for query in progress.get("queries") or []}
+    ends = {row.get("reaction"): row.get("end") for row in progress.get("reactions") or []}
+    entries = []
+    for row in caught:
+        name = row["reaction"]
+        entry = {**dict.fromkeys(AFTER_KEYS), "reaction": name, "processed_at_crash": processed.get(name),
+                 "crash_s": row["caught_up_s"]}
+        reached = reached_at(points.get(name, []), entry["processed_at_crash"])
+        if entry["processed_at_crash"] is None:
+            entry["note"] = f"no processed-event count for {name} before the crash"
+        elif reached is None:
+            entry["note"] = f"the baseline's {name} never processed {entry['processed_at_crash']} events"
+        elif ends.get(name) is None:
+            entry["note"] = f"the baseline has no end time for {name}"
+        else:
+            baseline_s = round(ends[name] - reached, 3)
+            delta = round(entry["crash_s"] - baseline_s, 3)
+            entry.update(baseline_reached_at=reached, baseline_s=baseline_s, delta=delta,
+                         delta_pct=round(100 * delta / baseline_s, 1) if baseline_s else None)
+        entries.append(entry)
+    return {**max(entries, key=lambda entry: entry["crash_s"]), "by_reaction": entries}
+
+
 def overhead_block(summary, baseline):
-    """The crash run's load window and CPU against a no-crash run's summary.json."""
+    """The crash run against a no-crash run's summary.json: after the crash (same
+    remaining work), the whole load window, and its CPU."""
     block = {"baseline": baseline, "error": None, "label_mismatches": [], "approximate": None,
-             "window_s": None, "cpu_s": None, "note": None}
+             "after_crash": None, "window_s": None, "cpu_s": None, "note": None}
     path = resolve_baseline(baseline)
     try:
         base = json.loads(path.read_text(encoding="utf-8")) if path else None
@@ -258,6 +367,7 @@ def overhead_block(summary, baseline):
     block.update(
         label_mismatches=label_mismatches(summary.get("labels") or {}, labels),
         approximate=bool(crash_window.get("approximate") or base_window.get("approximate")),
+        after_crash=after_crash_block(summary, base),
         window_s=compare(crash_window.get("seconds"), base_window.get("seconds")),
         cpu_s=compare((summary.get("process") or {}).get("cpu_seconds"), base_process.get("cpu_seconds")),
     )
@@ -275,12 +385,13 @@ def headline(block):
     else:
         text = f"; recovery time {block['recovery_time_s']:.1f} s"
     overhead = block.get("overhead") or {}
-    window = overhead.get("window_s")
-    if window:
-        pct = "n/a" if window["delta_pct"] is None else f"{window['delta_pct']:+.1f} %"
-        text += f", {window['delta']:+.1f} s ({pct}) vs baseline"
+    after = overhead.get("after_crash") or {}
+    if after.get("delta") is not None:
+        text += f" ({after['delta']:+.1f} s vs baseline after the crash)"
     elif overhead.get("error"):
         text += f", baseline: {overhead['error']}"
+    elif overhead:
+        text += f" (vs baseline: n/a, {after.get('note')})"
     return text
 
 
@@ -354,8 +465,13 @@ def overhead_lines(overhead):
     where = f"Overhead vs baseline `{overhead['baseline']}`"
     if overhead.get("error"):
         return [f"{where}: n/a ({overhead['error']})."]
-    window, cpu = overhead.get("window_s"), overhead.get("cpu_s")
-    text = "load window (approximate)" if overhead.get("approximate") else "load window"
+    window, cpu, after = overhead.get("window_s"), overhead.get("cpu_s"), overhead.get("after_crash") or {}
+    if after.get("delta") is not None:
+        text = (f"after the crash {after['crash_s']:.1f} s vs {after['baseline_s']:.1f} s for the same remaining "
+                f"work ({after['delta']:+.1f} s, {percent(after)})")
+    else:
+        text = f"after the crash n/a ({after['note']})" if after.get("note") else "after the crash n/a"
+    text += "; whole run (approximate)" if overhead.get("approximate") else "; whole run"
     if window:
         text += f" {window['crash']:.1f} s vs {window['baseline']:.1f} s ({window['delta']:+.1f} s, {percent(window)})"
     else:

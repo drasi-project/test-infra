@@ -14,7 +14,8 @@ SUMMARIZE = str(Path(__file__).with_name("summarize.py"))
 KILL = 1011.5
 LABELS = {
     "scenario": "building_comfort", "variant": "http_standard",
-    "config": {"crash_inject": "drain", "persist_index": True, "outbox_capacity": 1000},
+    "config": {"crash_inject": "drain", "persist_index": True, "outbox_capacity": 1000,
+               "persist_config": True, "server_rust_log": "info"},
     "telemetry_profile": "persistence",
     "drasi_server": {"sha": "s1", "branch": "b", "dirty": False},
     "drasi_core": {"sha": "c1", "branch": "b", "dirty": False},
@@ -57,6 +58,8 @@ def write_crash_run(run, how="marker", processed=(10, 20, 25, 25, 25), restarted
     for i, t in enumerate(range(1002, 1011, 2)):
         series = [("drasi_query_outbox_entries", {"query_id": "q1-id"}, 200 * (i + 1)),
                   ("drasi_query_outbox_entries", {"query_id": "q2-id"}, 50),
+                  ("drasi_query_events_processed", {"query_id": "q1-id", "phase": "steady"}, 20 * (i + 1)),
+                  ("drasi_query_events_processed", {"query_id": "q2-id", "phase": "steady"}, 30 * (i + 1)),
                   *reaction("r1-id", "q1-id", lag=300 * (i + 1))]
         records.append(ok(t, process_body(0.5 * (t - 1000), 100, 1000, extra=drasi(*series))))
     records += [failed(1012), failed(1014)]
@@ -76,12 +79,14 @@ def write_crash_run(run, how="marker", processed=(10, 20, 25, 25, 25), restarted
               {"t": 1011.55, "event": "server_restarted", "pid": 22}]
     if restarted:
         events.append({"t": 1015.0, "event": "server_healthy"})
-    end = {"t": 1025.0, "event": "load_ended", "how": how}
-    if how == "settle":
-        end["last_change_at"] = 1022
-    run.events(*events, end)
+    if how is not None:
+        end = {"t": 1025.0, "event": "load_ended", "how": how}
+        if how == "settle":
+            end["last_change_at"] = 1022
+        events.append(end)
+    run.events(*events)
     (run.dir / "meta.json").write_text(json.dumps(LABELS))
-    run.perf("q1", 1004.0, 1023.5 if how == "marker" else 1030.0, 100)
+    run.perf("q1", 1004.0, 1023.5 if how in ("marker", None) else 1030.0, 100)
     run.perf("q2", 1004.5, 1009.0, 40)
 
 
@@ -99,11 +104,11 @@ EXPECTED_BLOCK = {
     ],
     "queries": [
         {"query_name": "q1", "query_id": "q1-id", "outbox_entries_at_crash": 1000, "outbox_scrape_age_s": 1.5,
-         "outbox_capacity": 1000, "backlog_drained_s": 8.5,
+         "outbox_capacity": 1000, "processed_at_crash": 100, "backlog_drained_s": 8.5,
          "reactions": [server_reaction("q1-out", "r1-id", 400, 6.5, 1,
                                        {"strict": 0, "auto_reset": 0, "auto_skip_gap": 1}, 7)]},
         {"query_name": "q2", "query_id": "q2-id", "outbox_entries_at_crash": 50, "outbox_scrape_age_s": 1.5,
-         "outbox_capacity": 1000, "backlog_drained_s": 4.5,
+         "outbox_capacity": 1000, "processed_at_crash": 150, "backlog_drained_s": 4.5,
          "reactions": [server_reaction("q2-out", "r2-id", 3, 4.5, 0,
                                        {"strict": 0, "auto_reset": 0, "auto_skip_gap": 0}, 0)]},
     ],
@@ -123,6 +128,21 @@ class RecoveryBlockTest(unittest.TestCase):
         write_crash_run(self.run)
         self.assertEqual(self.run.summary()["recovery"], EXPECTED_BLOCK)
 
+    def test_summary_records_progress_for_later_comparisons(self):
+        write_crash_run(self.run)
+        self.assertEqual(self.run.summary()["progress"], {
+            "queries": [
+                {"query_name": "q1", "query_id": "q1-id", "points": [
+                    [1002, 20], [1004, 40], [1006, 60], [1008, 80], [1010, 100],
+                    [1016, 110], [1018, 120], [1020, 125], [1022, 125], [1024, 125]]},
+                {"query_name": "q2", "query_id": "q2-id", "points": [
+                    [1002, 30], [1004, 60], [1006, 90], [1008, 120], [1010, 150],
+                    [1016, 155], [1018, 155], [1020, 155], [1022, 155], [1024, 155]]},
+            ],
+            "reactions": [{"reaction": "q1", "end": 1023.5, "records": 100},
+                          {"reaction": "q2", "end": 1009.0, "records": 40}],
+        })
+
     def test_a_run_ended_by_settle_has_no_recovery_time(self):
         write_crash_run(self.run, how="settle")
         block = self.run.summary()["recovery"]
@@ -133,6 +153,16 @@ class RecoveryBlockTest(unittest.TestCase):
     def test_a_backlog_still_rising_at_the_last_scrape_is_not_drained(self):
         write_crash_run(self.run, processed=(10, 20, 25, 25, 30))
         self.assertIsNone(self.run.summary()["recovery"]["queries"][0]["backlog_drained_s"])
+
+    def test_an_interrupted_run_has_no_recovery_time(self):
+        # Ctrl-C after the kill: no load_ended, and only reactions whose stop
+        # trigger fired have PerformanceMetrics.
+        write_crash_run(self.run, how=None)
+        block = self.run.summary()["recovery"]
+        self.assertEqual((block["recovery_time_s"], block["recovery_time_note"]),
+                         (None, "no load_ended event (run interrupted?)"))
+        self.assertEqual((block["reactions"][0]["status"], block["reactions"][0]["caught_up_s"]),
+                         ("not_caught_up", None))
 
     def test_a_server_that_never_came_back_still_gets_a_block(self):
         write_crash_run(self.run, how="error", restarted=False)
@@ -153,9 +183,17 @@ class RecoveryBlockTest(unittest.TestCase):
 
 def baseline_summary(window=15.0, cpu=12.4):
     labels = json.loads(json.dumps(LABELS))
-    labels["config"]["crash_inject"] = "off"
+    labels["config"].update(crash_inject="off", persist_config=False)
     return {"schema_version": 1, "labels": labels, "window": {"seconds": window, "approximate": False},
-            "process": {"cpu_seconds": cpu}, "crash": None, "recovery": None}
+            "process": {"cpu_seconds": cpu}, "crash": None, "recovery": None,
+            "progress": {"queries": [{"query_name": "q1", "query_id": "q1-id",
+                                      "points": [[2000, 0], [2010, 80], [2020, 120], [2030, 160]]}],
+                         "reactions": [{"reaction": "q1", "end": 2025.0, "records": 100}]}}
+
+
+AFTER_CRASH_Q1 = {"reaction": "q1", "processed_at_crash": 100, "baseline_reached_at": 2015.0, "crash_s": 12.0,
+                  "baseline_s": 10.0, "delta": 2.0, "delta_pct": 20.0, "note": None}
+AFTER_CRASH = {**AFTER_CRASH_Q1, "by_reaction": [AFTER_CRASH_Q1]}
 
 
 class OverheadTest(unittest.TestCase):
@@ -177,6 +215,7 @@ class OverheadTest(unittest.TestCase):
     def test_compares_window_and_cpu_with_a_matching_baseline(self):
         self.assertEqual(self.overhead(baseline_summary()), {
             "baseline": str(self.base), "error": None, "label_mismatches": [], "approximate": False,
+            "after_crash": AFTER_CRASH,
             "window_s": {"crash": 19.5, "baseline": 15.0, "delta": 4.5, "delta_pct": 30.0},
             "cpu_s": {"crash": 15.5, "baseline": 12.4, "delta": 3.1, "delta_pct": 25.0},
             "note": None,
@@ -185,15 +224,37 @@ class OverheadTest(unittest.TestCase):
     def test_lists_label_mismatches_and_still_computes(self):
         base = baseline_summary()
         base["labels"].update(drasi_core=None, runner="ci-x64")
-        base["labels"]["config"]["outbox_capacity"] = 20000
+        base["labels"]["config"].update(outbox_capacity=20000, server_rust_log="debug")
         overhead = self.overhead(base)
         self.assertEqual(overhead["label_mismatches"], [
             {"label": "config.outbox_capacity", "crash": 1000, "baseline": 20000},
+            {"label": "config.server_rust_log", "crash": "info", "baseline": "debug"},
             {"label": "drasi_core.dirty", "crash": False, "baseline": None},
             {"label": "drasi_core.sha", "crash": "c1", "baseline": None},
             {"label": "runner", "crash": "local-darwin-arm64", "baseline": "ci-x64"},
         ])
         self.assertEqual(overhead["window_s"]["delta"], 4.5)
+
+    def test_reached_at_interpolates_between_scrapes(self):
+        points = [[2000, 0], [2010, 80], [2020, 120]]
+        for count, expected in ((100, 2015.0), (80, 2010.0), (0, 2000.0), (121, None), (None, None)):
+            with self.subTest(count=count):
+                self.assertEqual(recovery.reached_at(points, count), expected)
+
+    def test_after_crash_needs_the_baseline_progress(self):
+        stale = baseline_summary()
+        del stale["progress"]
+        self.assertEqual(self.overhead(stale)["after_crash"]["note"],
+                         "baseline summary.json has no progress; re-run summarize.py on it")
+        short = baseline_summary()
+        short["progress"]["queries"][0]["points"] = [[2000, 0], [2010, 80]]
+        entry = self.overhead(short)["after_crash"]
+        self.assertEqual((entry["delta"], entry["note"]), (None, "the baseline's q1 never processed 100 events"))
+        self.run = Run(self.root / "settled")
+        write_crash_run(self.run, how="settle")
+        settled = self.overhead(baseline_summary())
+        self.assertEqual((settled["after_crash"]["note"], settled["window_s"]["delta"]),
+                         ("no reaction caught up after the crash", 3.0))
 
     def test_accepts_the_artifacts_folder_its_server_metrics_folder_or_the_file(self):
         for path in (self.base, self.base / "server_metrics", self.base / "server_metrics" / "summary.json"):
@@ -221,7 +282,7 @@ class OverheadTest(unittest.TestCase):
                               check=True, capture_output=True, text=True)
         written = json.loads((self.run.dir / "summary.json").read_text())
         self.assertEqual(written["recovery"]["overhead"]["window_s"]["delta"], 4.5)
-        self.assertIn("recovery time 12.0 s, +4.5 s (+30.0 %) vs baseline", done.stdout)
+        self.assertIn("recovery time 12.0 s (+2.0 s vs baseline after the crash)", done.stdout)
 
 
 RECOVERY = str(Path(__file__).with_name("recovery.py"))
@@ -236,6 +297,7 @@ def with_overhead():
     block["overhead"] = {
         "baseline": "/runs/base/artifacts", "error": None, "approximate": False, "note": None,
         "label_mismatches": [{"label": "runner", "crash": "local-darwin-arm64", "baseline": "ci-x64"}],
+        "after_crash": AFTER_CRASH,
         "window_s": {"crash": 19.5, "baseline": 15.0, "delta": 4.5, "delta_pct": 30.0},
         "cpu_s": {"crash": 15.5, "baseline": 12.4, "delta": 3.1, "delta_pct": 25.0}}
     return {"recovery": block}
@@ -250,7 +312,8 @@ class MarkdownTest(unittest.TestCase):
             "| `q1` | 1,000 / 1,000 | +8.5 s | 400 | 1 | 1 auto_skip_gap | 7 | +12.0 s | ❌ fail |\n"
             "| `q2` | 50 / 1,000 | +4.5 s | 3 | 0 | 0 | 0 | before crash | ✅ pass |\n\n"
             "Overhead vs baseline `/runs/base/artifacts` (one pair, so it includes run-to-run noise): "
-            "load window 19.5 s vs 15.0 s (+4.5 s, +30.0 %); CPU 15.5 vs 12.4 CPU-s (+3.1, +25.0 %).\n"
+            "after the crash 12.0 s vs 10.0 s for the same remaining work (+2.0 s, +20.0 %); "
+            "whole run 19.5 s vs 15.0 s (+4.5 s, +30.0 %); CPU 15.5 vs 12.4 CPU-s (+3.1, +25.0 %).\n"
             "Labels differ: `runner` (local-darwin-arm64 vs ci-x64).\n<!-- /recovery -->\n"))
 
     def test_renders_missing_numbers_as_na(self):

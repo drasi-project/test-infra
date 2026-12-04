@@ -451,6 +451,7 @@ def build_summary(folder, perf_root=None, baseline=None):
     perf = load_perf(perf_root if perf_root else folder.parent, min(known_starts) if known_starts else None)
     window = find_window(perf, events)
     counters, gauges, histograms = series_sections(lifetimes, types, window)
+    names = component_names(lifetimes)[0]
     summary = {
         "schema_version": 1,
         "labels": {key: meta[key] for key in LABEL_KEYS if key in meta},
@@ -461,7 +462,8 @@ def build_summary(folder, perf_root=None, baseline=None):
         "counters": counters,
         "gauges": gauges,
         "crash": crash_block(events, attempts, lifetimes),
-        "recovery": recovery.recovery_block(events, lifetimes, perf, window, meta, component_names(lifetimes)[0]),
+        "recovery": recovery.recovery_block(events, lifetimes, perf, window, meta, names),
+        "progress": recovery.progress_block(lifetimes, perf, names),
     }
     if baseline and summary["recovery"] is not None:
         summary["recovery"]["overhead"] = recovery.overhead_block(summary, baseline)

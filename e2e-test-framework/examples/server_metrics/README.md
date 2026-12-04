@@ -46,7 +46,7 @@ directly, so it survives a run that exits non-zero.
 
 | File | Written by | Contents |
 | --- | --- | --- |
-| `meta.json` | driver, when the server starts | Labels: `scenario`, `variant`, `config` (persist_index, state_store, crash_inject, batching, query tuning, bootstrap size, …), `telemetry_profile`, `drasi_server` / `drasi_core` / `test_infra` (`sha`, `branch`, `dirty`), server `source` and `version`, `runner` (`RUNNER_LABEL`, else `local-<os>-<arch>`), `endpoint`, `interval_s`, `started_at`. |
+| `meta.json` | driver, when the server starts | Labels: `scenario`, `variant`, `config` (persist_index, state_store, crash_inject, batching, query tuning, bootstrap size, persist_config, server_rust_log, …), `telemetry_profile`, `drasi_server` / `drasi_core` / `test_infra` (`sha`, `branch`, `dirty`), server `source` and `version`, `runner` (`RUNNER_LABEL`, else `local-<os>-<arch>`), `endpoint`, `interval_s`, `started_at`. |
 | `samples.jsonl.gz` | `scrape.py` | One line per scrape attempt: `t` (unix seconds), `ts`, `ok`, `status`, `error`, `duration_ms`, and on success the raw exposition text in `body`. The file stays uncompressed (`samples.jsonl`) until the driver's cleanup gzips it. |
 | `events.jsonl` | driver | Timestamped markers only the driver knows: `server_started` (pid), `server_healthy`, `components_applied`, `load_started`, `load_ended` (`how`: `marker`, `settle` with `last_change_at`, `timeout` or `error`), `crash_sigkill` (pid), `server_restarted` (pid), `server_stopped`, `scraper_stopped`. |
 | `summary.json` | `summarize.py` | Per-run numbers, below. |
@@ -96,12 +96,15 @@ The scraper's own log is `logs/scraper.log`.
   - `reactions`: per test-service reaction, `caught_up_s`, when it received
     its last expected record (its PerformanceMetrics stop). A reaction that
     stopped before the kill is `finished_before_crash`. In a run ended by
-    count-settle, timeout or error, the reactions are `not_caught_up`.
+    count-settle, timeout or error, or interrupted before the driver recorded
+    `load_ended`, the reactions are `not_caught_up`.
   - `recovery_time_s`: the slowest reaction's `caught_up_s`. It is null, with
     `recovery_time_note`, when it can't be measured.
   - `queries`, per query:
     - `outbox_entries_at_crash`, from the last scrape before the kill, next to
       the configured `outbox_capacity` (null = server default);
+    - `processed_at_crash`: the query's processed-event count at that scrape,
+      used to align the run with a baseline;
     - `backlog_drained_s`: the first scrape after which the query's
       processed-event count stopped rising (to within one scrape interval);
     - per server reaction: `lag_at_restart`, the first checkpoint lag scraped
@@ -109,15 +112,38 @@ The scraper's own log is `logs/scraper.log`.
       outbox; and `gaps_detected`, `recovery_triggers` by policy and
       `dedup_skips`, as counted by the restarted server.
   - `overhead`, with `--baseline` (or `RECOVERY_BASELINE` in the driver):
-    - `window_s` and `cpu_s`: the load window and its CPU seconds, crash run
-      against baseline (`delta`, `delta_pct`);
+    - `after_crash`, the headline overhead: for each caught-up reaction, the
+      time after the SIGKILL (`crash_s`) against the time the baseline needed
+      for the same remaining work (`baseline_s`).
+      - The baseline's start point (`baseline_reached_at`) is when its query
+        reached the crash run's `processed_at_crash`, interpolated between
+        scrapes, using the baseline's `progress`.
+      - The top level is the reaction that caught up last; `by_reaction` has
+        them all.
+      - The numbers are null, with a `note`, when the baseline has no
+        `progress`, never reached the count, or no reaction caught up.
+    - `window_s` and `cpu_s`: the whole load window and its CPU seconds,
+      crash run against baseline (`delta`, `delta_pct`). These include
+      whatever happened before the crash, run-to-run variance included;
     - `label_mismatches`: the run labels that differ (scenario, variant,
-      config except `crash_inject`, telemetry profile, server / core /
-      test-infra commits, runner). The numbers are computed anyway;
+      config, telemetry profile, server / core / test-infra commits, runner).
+      `crash_inject` and `persist_config` are left out because every crash run
+      sets them; `server_rust_log` is compared. The numbers are computed
+      anyway;
     - `error` when the baseline has no readable `summary.json`, or is itself a
       crash run.
   - The driver puts the same numbers in a Recovery section at the end of
-    `summary.md`, with the determinism verdict per query.
+    `summary.md`, with the determinism verdict per query. The overhead line
+    leads with "after the crash … for the same remaining work", and the
+    `[metrics]` headline reads, for example, `recovery time 91.1 s (+3.7 s vs
+    baseline after the crash)`.
+- **`progress`** (every run): what a later crash run needs to use this run as
+  its baseline.
+  - `queries[].points`: each query's processed-event count per scrape. Counts
+    are summed over `phase`, and a later server lifetime is offset by the
+    previous one's last count.
+  - `reactions[]`: each test-service reaction's stop (`end`, unix seconds) and
+    `records`.
 
 **Labels on series entries.** Each entry keeps its Prometheus `labels` and adds
 `names` for readability:
@@ -181,5 +207,12 @@ python3 -m unittest discover -s e2e-test-framework/examples/server_metrics -p 't
   from the reactions' PerformanceMetrics instead.
 - **Duplicates count.** A reaction's record count includes any re-delivered
   duplicates, so a crash run can reach its expected count early.
-- **One baseline pair.** The overhead compares two single runs, so it
-  includes run-to-run noise.
+- **One baseline pair.** The overhead compares two single runs. Measuring from
+  the crash onward limits run-to-run noise to the last minutes, but doesn't
+  remove it; the whole-run delta still contains all of it.
+- **Per-reaction alignment ignores the queries competing with each other.**
+  The queries share the server, so a reaction other than the slowest can come
+  out negative. On building_comfort, floor-agg comes out at about −15 s. Use
+  the top-level number, which is the reaction that caught up last.
+- **Baselines need a `progress` block.** A baseline summarized before it
+  existed gives null after-crash numbers until you re-run `summarize.py` on it.

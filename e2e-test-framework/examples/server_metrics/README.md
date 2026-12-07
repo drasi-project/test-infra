@@ -103,8 +103,9 @@ The scraper's own log is `logs/scraper.log`.
   - `queries`, per query:
     - `outbox_entries_at_crash`, from the last scrape before the kill, next to
       the configured `outbox_capacity` (null = server default);
-    - `processed_at_crash`: the query's processed-event count at that scrape,
-      used to align the run with a baseline;
+    - `processed_at_crash`: the query's processed-event count at the last
+      scrape before the kill, and `processed_scrape_age_s`, how long before the
+      kill that scrape was. Used to align the run with a baseline;
     - `backlog_drained_s`: the first scrape after which the query's
       processed-event count stopped rising (to within one scrape interval);
     - per server reaction: `lag_at_restart`, the first checkpoint lag scraped
@@ -115,21 +116,28 @@ The scraper's own log is `logs/scraper.log`.
     - `after_crash`, the headline overhead: for each caught-up reaction, the
       time after the SIGKILL (`crash_s`) against the time the baseline needed
       for the same remaining work (`baseline_s`).
-      - The baseline's start point (`baseline_reached_at`) is when its query
-        reached the crash run's `processed_at_crash`, interpolated between
-        scrapes, using the baseline's `progress`.
+      - The crash run's count is `processed_at_crash`, from the last scrape
+        before the kill, which is `scrape_age_s` older than the kill.
+      - `baseline_reached_at` is when the baseline's query reached that count:
+        a unix time on the baseline's clock, interpolated between scrapes,
+        from the baseline's `progress`.
+      - `baseline_s` is the baseline reaction's end minus
+        `baseline_reached_at` minus `scrape_age_s`, so both runs are timed from
+        the same point in the work.
       - The top level is the reaction that caught up last; `by_reaction` has
         them all.
-      - The numbers are null, with a `note`, when the baseline has no
-        `progress`, never reached the count, or no reaction caught up.
+      - `baseline_s`, `delta` and `delta_pct` are null, with a `note`, when the
+        baseline has no `progress`, never reached the count, or no reaction
+        caught up.
     - `window_s` and `cpu_s`: the whole load window and its CPU seconds,
       crash run against baseline (`delta`, `delta_pct`). These include
       whatever happened before the crash, run-to-run variance included;
     - `label_mismatches`: the run labels that differ (scenario, variant,
       config, telemetry profile, server / core / test-infra commits, runner).
       `crash_inject` and `persist_config` are left out because every crash run
-      sets them; `server_rust_log` is compared. The numbers are computed
-      anyway;
+      sets them; `server_rust_log` (the level the server actually got:
+      `DRASI_RUST_LOG`, else an inherited `RUST_LOG`, else `info`) is compared.
+      The numbers are computed anyway;
     - `error` when the baseline has no readable `summary.json`, or is itself a
       crash run.
   - The driver puts the same numbers in a Recovery section at the end of
@@ -139,9 +147,9 @@ The scraper's own log is `logs/scraper.log`.
     baseline after the crash)`.
 - **`progress`** (every run): what a later crash run needs to use this run as
   its baseline.
-  - `queries[].points`: each query's processed-event count per scrape. Counts
-    are summed over `phase`, and a later server lifetime is offset by the
-    previous one's last count.
+  - `queries[].points`: each query's processed-event count per scrape, as
+    `[t, count]` pairs (`t` in unix seconds). Counts are summed over `phase`,
+    and a later server lifetime is offset by the previous one's last count.
   - `reactions[]`: each test-service reaction's stop (`end`, unix seconds) and
     `records`.
 

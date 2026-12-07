@@ -1350,7 +1350,7 @@ start_server_metrics() {
         --config "queries=$SELECTED_QUERIES" \
         --config "outbox_capacity=${OUTBOX_CAPACITY:-}" \
         --config "persist_config=$persist_config" \
-        --config "server_rust_log=${DRASI_RUST_LOG:-info}" \
+        --config "server_rust_log=${DRASI_RUST_LOG:-${RUST_LOG:-info}}" \
         --config "plugin_tag=$DRASI_PLUGIN_TAG"
 }
 

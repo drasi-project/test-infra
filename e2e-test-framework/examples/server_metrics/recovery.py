@@ -119,8 +119,10 @@ def processed_points(life, query):
 
 
 def processed_at_crash(pre, query, kill):
-    before = [total for t, total in processed_points(pre, query) if t <= kill]
-    return before[-1] if before else None
+    """The query's processed-event count at the last scrape before the kill, and
+    that scrape's age at the kill."""
+    before = [(t, total) for t, total in processed_points(pre, query) if t <= kill]
+    return (before[-1][1], kill - before[-1][0]) if before else (None, None)
 
 
 def backlog_drained_at(post, query):
@@ -211,12 +213,13 @@ def recovery_block(events, lifetimes, perf, window, meta, names):
     queries = []
     for query, reactions in subscriptions([life for life in (pre, post) if life is not None]).items():
         outbox, age = outbox_at_crash(pre, query, kill)
+        processed, processed_age = processed_at_crash(pre, query, kill)
         drained = backlog_drained_at(post, query)
         queries.append({
             "query_name": names.get(query, query), "query_id": query,
             "outbox_entries_at_crash": count(outbox), "outbox_scrape_age_s": seconds(age),
             "outbox_capacity": capacity,
-            "processed_at_crash": count(processed_at_crash(pre, query, kill)),
+            "processed_at_crash": count(processed), "processed_scrape_age_s": seconds(processed_age),
             "backlog_drained_s": seconds(drained - kill) if drained is not None else None,
             "reactions": sorted((server_reaction(post, reaction, query, kill, names) for reaction in reactions),
                                 key=lambda row: row["reaction_name"]),
@@ -305,14 +308,16 @@ def reached_at(points, count):
     return None
 
 
-AFTER_KEYS = ("reaction", "processed_at_crash", "baseline_reached_at", "crash_s", "baseline_s", "delta",
-              "delta_pct", "note")
+AFTER_KEYS = ("reaction", "processed_at_crash", "scrape_age_s", "baseline_reached_at", "crash_s", "baseline_s",
+              "delta", "delta_pct", "note")
 
 
 def after_crash_block(summary, baseline):
     """The time each caught-up reaction needed after the SIGKILL against the time
     the baseline needed for the same remaining work; the top level is the
-    reaction that caught up last."""
+    reaction that caught up last. The crash run's count comes from the scrape
+    `scrape_age_s` before the kill, so the baseline's time is counted from that
+    long after it reached the same count."""
     empty = {**dict.fromkeys(AFTER_KEYS), "by_reaction": []}
     progress = baseline.get("progress")
     if not isinstance(progress, dict):
@@ -321,14 +326,15 @@ def after_crash_block(summary, baseline):
     caught = [row for row in block.get("reactions") or [] if row.get("status") == "caught_up"]
     if not caught:
         return {**empty, "note": "no reaction caught up after the crash"}
-    processed = {query["query_name"]: query.get("processed_at_crash") for query in block.get("queries") or []}
+    processed = {query["query_name"]: query for query in block.get("queries") or []}
     points = {query.get("query_name"): query.get("points") or [] for query in progress.get("queries") or []}
     ends = {row.get("reaction"): row.get("end") for row in progress.get("reactions") or []}
     entries = []
     for row in caught:
         name = row["reaction"]
-        entry = {**dict.fromkeys(AFTER_KEYS), "reaction": name, "processed_at_crash": processed.get(name),
-                 "crash_s": row["caught_up_s"]}
+        query = processed.get(name) or {}
+        entry = {**dict.fromkeys(AFTER_KEYS), "reaction": name, "processed_at_crash": query.get("processed_at_crash"),
+                 "scrape_age_s": query.get("processed_scrape_age_s"), "crash_s": row["caught_up_s"]}
         reached = reached_at(points.get(name, []), entry["processed_at_crash"])
         if entry["processed_at_crash"] is None:
             entry["note"] = f"no processed-event count for {name} before the crash"
@@ -337,7 +343,7 @@ def after_crash_block(summary, baseline):
         elif ends.get(name) is None:
             entry["note"] = f"the baseline has no end time for {name}"
         else:
-            baseline_s = round(ends[name] - reached, 3)
+            baseline_s = round(ends[name] - reached - (entry["scrape_age_s"] or 0.0), 3)
             delta = round(entry["crash_s"] - baseline_s, 3)
             entry.update(baseline_reached_at=reached, baseline_s=baseline_s, delta=delta,
                          delta_pct=round(100 * delta / baseline_s, 1) if baseline_s else None)

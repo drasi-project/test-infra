@@ -104,11 +104,13 @@ EXPECTED_BLOCK = {
     ],
     "queries": [
         {"query_name": "q1", "query_id": "q1-id", "outbox_entries_at_crash": 1000, "outbox_scrape_age_s": 1.5,
-         "outbox_capacity": 1000, "processed_at_crash": 100, "backlog_drained_s": 8.5,
+         "outbox_capacity": 1000, "processed_at_crash": 100, "processed_scrape_age_s": 1.5,
+         "backlog_drained_s": 8.5,
          "reactions": [server_reaction("q1-out", "r1-id", 400, 6.5, 1,
                                        {"strict": 0, "auto_reset": 0, "auto_skip_gap": 1}, 7)]},
         {"query_name": "q2", "query_id": "q2-id", "outbox_entries_at_crash": 50, "outbox_scrape_age_s": 1.5,
-         "outbox_capacity": 1000, "processed_at_crash": 150, "backlog_drained_s": 4.5,
+         "outbox_capacity": 1000, "processed_at_crash": 150, "processed_scrape_age_s": 1.5,
+         "backlog_drained_s": 4.5,
          "reactions": [server_reaction("q2-out", "r2-id", 3, 4.5, 0,
                                        {"strict": 0, "auto_reset": 0, "auto_skip_gap": 0}, 0)]},
     ],
@@ -191,8 +193,10 @@ def baseline_summary(window=15.0, cpu=12.4):
                          "reactions": [{"reaction": "q1", "end": 2025.0, "records": 100}]}}
 
 
-AFTER_CRASH_Q1 = {"reaction": "q1", "processed_at_crash": 100, "baseline_reached_at": 2015.0, "crash_s": 12.0,
-                  "baseline_s": 10.0, "delta": 2.0, "delta_pct": 20.0, "note": None}
+# The crash run's count is from the scrape 1.5 s before the kill, so the baseline's
+# time is counted from 1.5 s after it reached that count: 2025 - 2015 - 1.5.
+AFTER_CRASH_Q1 = {"reaction": "q1", "processed_at_crash": 100, "scrape_age_s": 1.5, "baseline_reached_at": 2015.0,
+                  "crash_s": 12.0, "baseline_s": 8.5, "delta": 3.5, "delta_pct": 41.2, "note": None}
 AFTER_CRASH = {**AFTER_CRASH_Q1, "by_reaction": [AFTER_CRASH_Q1]}
 
 
@@ -282,7 +286,7 @@ class OverheadTest(unittest.TestCase):
                               check=True, capture_output=True, text=True)
         written = json.loads((self.run.dir / "summary.json").read_text())
         self.assertEqual(written["recovery"]["overhead"]["window_s"]["delta"], 4.5)
-        self.assertIn("recovery time 12.0 s (+2.0 s vs baseline after the crash)", done.stdout)
+        self.assertIn("recovery time 12.0 s (+3.5 s vs baseline after the crash)", done.stdout)
 
 
 RECOVERY = str(Path(__file__).with_name("recovery.py"))
@@ -312,7 +316,7 @@ class MarkdownTest(unittest.TestCase):
             "| `q1` | 1,000 / 1,000 | +8.5 s | 400 | 1 | 1 auto_skip_gap | 7 | +12.0 s | ❌ fail |\n"
             "| `q2` | 50 / 1,000 | +4.5 s | 3 | 0 | 0 | 0 | before crash | ✅ pass |\n\n"
             "Overhead vs baseline `/runs/base/artifacts` (one pair, so it includes run-to-run noise): "
-            "after the crash 12.0 s vs 10.0 s for the same remaining work (+2.0 s, +20.0 %); "
+            "after the crash 12.0 s vs 8.5 s for the same remaining work (+3.5 s, +41.2 %); "
             "whole run 19.5 s vs 15.0 s (+4.5 s, +30.0 %); CPU 15.5 vs 12.4 CPU-s (+3.1, +25.0 %).\n"
             "Labels differ: `runner` (local-darwin-arm64 vs ci-x64).\n<!-- /recovery -->\n"))
 

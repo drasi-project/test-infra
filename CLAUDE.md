@@ -102,6 +102,10 @@ cargo run -- --help
 # Wikidata CLI  
 cd data-tools/wikidata/wikidata-cli
 cargo run -- --help
+
+# Nexmark event generator
+cd data-tools/nexmark/nexmark-generator
+cargo run --release -- --events 1000
 ```
 
 ## Architecture

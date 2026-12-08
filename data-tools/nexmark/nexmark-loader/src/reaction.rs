@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The `drasi.v1.ReactionService` endpoint Drasi's gRPC reaction delivers q0
+//! The `drasi.v1.ReactionService` endpoint Drasi's gRPC reaction delivers query
 //! results to. Each call is checked and counted by the `Tracker`, and answered
 //! at once.
 

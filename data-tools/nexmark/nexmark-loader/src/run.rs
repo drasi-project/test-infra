@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One q0 benchmark run:
-//! 1. Prepare every event and the expected results.
+//! One benchmark run of one query:
+//! 1. Prepare every event, the expected results, the probe and the end marker.
 //! 2. Listen for the reaction and report ready.
 //! 3. Wait for the start signal.
 //! 4. Send the warm-up probe.
-//! 5. Start the clock, stream every event, and wait for every q0 result.
+//! 5. Start the clock, stream every event followed by the end marker, and wait
+//!    for the end marker's result and every expected result.
 //! 6. Stop the clock, let late results arrive, and verify.
 
 use std::net::SocketAddr;
@@ -31,9 +32,9 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use crate::digest::Digest;
-use crate::mapping::{encode, probe_change};
 use crate::prepare::{prepare, Prepared};
 use crate::process;
+use crate::query::Query;
 use crate::reaction;
 use crate::source::{connect, stream_events};
 use crate::tracker::{now_ns, Snapshot, Tracker};
@@ -45,13 +46,14 @@ const BOTTLENECK_CPU_SHARE: f64 = 0.8;
 pub enum StartSignal {
     Immediate,
     /// Start once this file exists (the run script creates it when the source,
-    /// q0 and the reaction are all Running).
+    /// the query and the reaction are all Running).
     File(PathBuf),
 }
 
 pub struct RunConfig {
     pub generator: GeneratorConfig,
-    /// q0's component UUID: the `query_id` every result call must carry.
+    pub query: Query,
+    /// The query's component UUID: the `query_id` every result call must carry.
     pub query_id: String,
     pub source_addr: String,
     pub listen: SocketAddr,
@@ -71,8 +73,12 @@ pub struct RunReport {
     pub state: String,
     pub passed: bool,
     pub failure: Option<String>,
+    /// Generated events sent in the timed window (the throughput's numerator).
     pub events: u64,
-    pub bids: u64,
+    /// End-marker events sent after them (not counted in `events`).
+    pub marker_events: u64,
+    /// Expected result rows (excluding the probe's and the end marker's).
+    pub results: u64,
     pub seed: u64,
     pub generators: u64,
     pub generator_version: String,
@@ -87,11 +93,14 @@ pub struct RunReport {
 
 /// Epoch nanoseconds and seconds. `t_ingested` is when the source confirmed it
 /// had accepted every event into Drasi's queues, not when they were processed.
+/// `t_end` is the later of the end marker's result (Drasi has processed every
+/// event) and the last expected result (every result was delivered).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Timings {
     pub t_start_ns: Option<u64>,
     pub t_ingested_ns: Option<u64>,
     pub t_last_result_ns: Option<u64>,
+    pub t_marker_ns: Option<u64>,
     pub t_end_ns: Option<u64>,
     pub elapsed_s: Option<f64>,
     pub ingest_s: Option<f64>,
@@ -121,10 +130,12 @@ where
 {
     let prepare_started = Instant::now();
     let generator_config = config.generator.clone();
-    let prepared = tokio::task::spawn_blocking(move || prepare(&generator_config)).await??;
+    let query = config.query;
+    let prepared =
+        tokio::task::spawn_blocking(move || prepare(&generator_config, query)).await??;
     let prepare_s = prepare_started.elapsed().as_secs_f64();
 
-    let tracker = Arc::new(Tracker::new(&config.query_id, prepared.expected));
+    let tracker = Arc::new(Tracker::new(&config.query_id, prepared.expected.clone()));
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
     let (stop_tx, stop_rx) = oneshot::channel();
@@ -156,16 +167,16 @@ async fn measure(
     let channel = connect(&config.source_addr, Instant::now() + config.timeout).await?;
 
     // Warm-up probe: proves the whole path works before the clock starts.
-    let probe = Arc::new(vec![encode(&probe_change())]);
+    let probe_events = prepared.probe.len() as u64;
     let outcome = within(
         config.timeout,
         "sending the probe",
-        stream_events(channel.clone(), probe),
+        stream_events(channel.clone(), prepared.probe.clone()),
     )
     .await?;
-    if outcome.events_processed != 1 {
+    if outcome.events_processed != probe_events {
         return Err(format!(
-            "the source reported events_processed {} for the probe (expected 1)",
+            "the source reported events_processed {} for the probe (expected {probe_events})",
             outcome.events_processed
         ));
     }
@@ -195,10 +206,10 @@ async fn measure(
         stream_events(channel, prepared.messages.clone()),
     )
     .await?;
-    let events = prepared.messages.len() as u64;
-    if ingest.events_processed != events {
+    let sent = prepared.messages.len() as u64;
+    if ingest.events_processed != sent {
         return Err(format!(
-            "the source reported events_processed {} but {events} events were sent",
+            "the source reported events_processed {} but {sent} events were sent",
             ingest.events_processed
         ));
     }
@@ -206,33 +217,45 @@ async fn measure(
         + ingest.finished_at.duration_since(started).as_nanos() as u64;
     report.timings.t_ingested_ns = Some(ingested_ns);
 
-    let expected = tracker.expected().bids;
+    let expected = tracker.expected().results;
+    let query = tracker.expected().query;
     let deadline = started + config.timeout;
     let complete = wait_until(tracker, deadline, |s| {
-        s.received.count >= expected || s.failure.is_some()
+        s.done(expected) || s.failure.is_some()
     })
     .await;
     if let Some(failure) = tracker.snapshot().failure {
         return Err(failure);
     }
     if !complete {
+        let s = tracker.snapshot();
         return Err(format!(
-            "timed out after {}s waiting for q0 results: received {} of {expected}",
+            "timed out after {}s waiting for {query} results: received {} of {expected}, \
+             end marker {}",
             config.timeout.as_secs_f64(),
-            tracker.snapshot().received.count
+            s.received.count,
+            if s.marker_received == 1 {
+                "received"
+            } else {
+                "not received"
+            }
         ));
     }
     let cpu_end = process::cpu_seconds();
 
-    // The run ends when Drasi has accepted every event and every result has
-    // arrived, whichever is later.
+    // The run ends when Drasi has processed every event (the end marker's
+    // result) and every expected result has arrived, whichever is later.
     let snapshot = tracker.snapshot();
-    let last_result = snapshot.completed_at;
-    let ended = last_result.map_or(ingest.finished_at, |t| t.max(ingest.finished_at));
+    let ended = [snapshot.marker_at, snapshot.completed_at]
+        .into_iter()
+        .flatten()
+        .fold(ingest.finished_at, Instant::max);
     let t_start_ns = report.timings.t_start_ns.unwrap_or(0);
     let elapsed = ended.duration_since(started).as_secs_f64();
+    let events = prepared.events;
     let timings = &mut report.timings;
     timings.t_last_result_ns = snapshot.completed_at_ns;
+    timings.t_marker_ns = snapshot.marker_at_ns;
     timings.t_end_ns = Some(t_start_ns + ended.duration_since(started).as_nanos() as u64);
     timings.elapsed_s = Some(elapsed);
     timings.ingest_s = Some(ingest.finished_at.duration_since(started).as_secs_f64());
@@ -300,12 +323,13 @@ impl RunReport {
     fn new(config: &RunConfig, prepared: &Prepared, prepare_s: f64) -> Self {
         Self {
             benchmark: "nexmark_v1".into(),
-            query: "q0".into(),
+            query: config.query.name().into(),
             state: config.state.clone(),
             passed: false,
             failure: None,
-            events: config.generator.num_events,
-            bids: prepared.expected.bids,
+            events: prepared.events,
+            marker_events: prepared.marker_events(),
+            results: prepared.expected.results,
             seed: config.generator.seed,
             generators: config.generator.num_event_generators,
             generator_version: nexmark_generator::VERSION.into(),

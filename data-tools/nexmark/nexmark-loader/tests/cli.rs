@@ -20,9 +20,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_nexmark-loader");
 #[test]
 fn invalid_settings_fail_cleanly() {
     for args in [
-        &["run", "--events", "0", "--query-id", "q"][..],
+        &["run", "--query", "q0", "--events", "0", "--query-id", "q"][..],
         &[
             "run",
+            "--query",
+            "q1",
             "--events",
             "10",
             "--generators",
@@ -30,6 +32,7 @@ fn invalid_settings_fail_cleanly() {
             "--query-id",
             "q",
         ],
+        &["expected", "--query", "q2", "--events", "0"],
     ] {
         let output = Command::new(BIN).args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -46,6 +49,8 @@ fn prints_ready_then_fails_when_the_start_file_never_appears() {
     let mut child = Command::new(BIN)
         .args([
             "run",
+            "--query",
+            "q3",
             "--events",
             "100",
             "--query-id",
@@ -75,4 +80,36 @@ fn prints_ready_then_fails_when_the_start_file_never_appears() {
     assert_eq!(result["passed"], false);
     assert!(result["failure"].as_str().unwrap().contains("start file"));
     std::fs::remove_dir_all(&out).unwrap();
+}
+
+#[test]
+fn an_unknown_or_missing_query_is_rejected() {
+    for args in [
+        &["run", "--query", "q9", "--events", "10", "--query-id", "q"][..],
+        &["run", "--events", "10", "--query-id", "q"],
+    ] {
+        let output = Command::new(BIN).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
+    }
+}
+
+#[test]
+fn expected_prints_one_json_row_per_result() {
+    let output = Command::new(BIN)
+        .args(["expected", "--query", "q3", "--events", "20000"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let rows: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(!rows.is_empty());
+    for row in &rows {
+        let keys: Vec<&String> = row.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["city", "id", "name", "state"]);
+        assert!(["OR", "ID", "CA"].contains(&row["state"].as_str().unwrap()));
+    }
 }

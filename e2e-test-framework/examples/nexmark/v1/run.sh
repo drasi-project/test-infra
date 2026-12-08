@@ -13,24 +13,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Nexmark V1-derived q0 benchmark against a fresh local Drasi Server.
+# One Nexmark V1-derived query (q0, q1, q2 or q3) against a fresh local
+# Drasi Server.
 #
-#   DRASI_SERVER_BIN=/path/to/drasi-server ./run_q0.sh
+#   DRASI_SERVER_BIN=/path/to/drasi-server NEXMARK_QUERY=q1 ./run.sh
 #
 # Steps:
 #   1. Build nexmark-loader, start it (it pre-generates every event and
-#      listens for q0 results), and wait for READY.
+#      listens for the query's results), and wait for READY.
 #   2. Start a fresh Drasi Server from an empty data folder, and scrape its
 #      metrics.
-#   3. Apply the gRPC source, q0 and the gRPC reaction, and wait until all three
-#      are Running. Then tell the loader to start: it sends one warm-up probe,
-#      starts the clock, streams every event, and stops the clock when every q0
-#      result has arrived.
+#   3. Apply the gRPC source, the query and the gRPC reaction, and wait until
+#      all three are Running. Then tell the loader to start: it sends one
+#      warm-up probe, starts the clock, streams every event and then an end
+#      marker, and stops the clock when the end marker's result and every
+#      expected result have arrived.
 #   4. Stop the server, summarize Drasi's CPU and memory over exactly the timed
 #      window, and write summary.md.
 #
 # Settings (environment):
 #   DRASI_SERVER_BIN      required; the plugins must be in $(dirname)/plugins
+#   NEXMARK_QUERY         q0 | q1 | q2 | q3 (q0)
 #   NEXMARK_EVENTS        events to send (100000)
 #   NEXMARK_STATE         persistent | memory (persistent). persistent keeps
 #                         Drasi's indexes in RocksDB, the closest equivalent of
@@ -42,7 +45,7 @@
 #   NEXMARK_LOADER_BIN    pre-built nexmark-loader (default: cargo build --release)
 #   DRASI_ADMIN_PORT      server admin/metrics port (8080)
 #   DRASI_SOURCE_PORT     gRPC source port (50051)
-#   LOADER_PORT           port the loader receives q0 results on (50052)
+#   LOADER_PORT           port the loader receives query results on (50052)
 #   METRICS_SCRAPE_INTERVAL_SECS  metrics scrape interval (0.25)
 #   WORK_DIR              fresh scratch folder (.work/<timestamp>)
 #   ARTIFACTS_DIR         results folder (artifacts/<timestamp>)
@@ -56,6 +59,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 LOADER_DIR="$REPO_ROOT/data-tools/nexmark/nexmark-loader"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
+NEXMARK_QUERY="${NEXMARK_QUERY:-q0}"
 NEXMARK_EVENTS="${NEXMARK_EVENTS:-100000}"
 NEXMARK_STATE="${NEXMARK_STATE:-persistent}"
 NEXMARK_SEED="${NEXMARK_SEED:-0}"
@@ -82,7 +86,7 @@ SERVER_PID=""
 # shellcheck source=../../server_metrics/server_metrics.sh
 source "$REPO_ROOT/e2e-test-framework/examples/server_metrics/server_metrics.sh"
 
-log() { echo "[$(date +%H:%M:%S)] [nexmark-q0] $*"; }
+log() { echo "[$(date +%H:%M:%S)] [nexmark-$NEXMARK_QUERY] $*"; }
 die() { log "ERROR: $*"; exit 1; }
 
 is_uint() { [[ "$1" =~ ^[0-9]+$ ]]; }
@@ -138,7 +142,7 @@ component_error() {
 }
 
 # A POST returns once a component is created, not started. Without this wait
-# the clock could start before q0 and the reaction exist.
+# the clock could start before the query and the reaction exist.
 wait_running() {
     local kind="$1" uuid="$2" name="$3" status now deadline
     now=$(date +%s)
@@ -191,6 +195,10 @@ trap cleanup EXIT
 
 [[ -n "${DRASI_SERVER_BIN:-}" ]] || die "DRASI_SERVER_BIN is required"
 [[ -x "$DRASI_SERVER_BIN" ]] || die "DRASI_SERVER_BIN is not executable: $DRASI_SERVER_BIN"
+case "$NEXMARK_QUERY" in
+    q0|q1|q2|q3) ;;
+    *) die "NEXMARK_QUERY must be q0, q1, q2 or q3 (got '$NEXMARK_QUERY')" ;;
+esac
 case "$NEXMARK_STATE" in
     persistent|memory) ;;
     *) die "NEXMARK_STATE must be persistent or memory (got '$NEXMARK_STATE')" ;;
@@ -217,7 +225,7 @@ for dir in "$WORK_DIR" "$ARTIFACTS_DIR"; do
 done
 mkdir -p "$WORK_DIR" "$LOG_DIR" "$CONFIG_AUDIT_DIR"
 
-log "q0: $NEXMARK_EVENTS events, state=$NEXMARK_STATE, seed=$NEXMARK_SEED, generators=$NEXMARK_GENERATORS"
+log "$NEXMARK_QUERY: $NEXMARK_EVENTS events, state=$NEXMARK_STATE, seed=$NEXMARK_SEED, generators=$NEXMARK_GENERATORS"
 log "server: $DRASI_SERVER_BIN ($("$DRASI_SERVER_BIN" --version 2>/dev/null | head -1))"
 log "artifacts: $ARTIFACTS_DIR"
 
@@ -232,12 +240,13 @@ else
 fi
 
 SOURCE_UUID="$(component_uuid source nexmark)"
-QUERY_UUID="$(component_uuid query q0)"
-REACTION_UUID="$(component_uuid reaction q0-out)"
+REACTION_NAME="$NEXMARK_QUERY-out"
+QUERY_UUID="$(component_uuid query "$NEXMARK_QUERY")"
+REACTION_UUID="$(component_uuid reaction "$REACTION_NAME")"
 
 log "Starting nexmark-loader (pre-generating $NEXMARK_EVENTS events)"
 "$LOADER_BIN" run \
-    --events "$NEXMARK_EVENTS" --seed "$NEXMARK_SEED" --generators "$NEXMARK_GENERATORS" \
+    --query "$NEXMARK_QUERY" --events "$NEXMARK_EVENTS" --seed "$NEXMARK_SEED" --generators "$NEXMARK_GENERATORS" \
     --query-id "$QUERY_UUID" \
     --source-addr "127.0.0.1:$DRASI_SOURCE_PORT" --listen "127.0.0.1:$LOADER_PORT" \
     --start-file "$START_FILE" --out "$ARTIFACTS_DIR" --state "$NEXMARK_STATE" \
@@ -271,9 +280,9 @@ log "Starting drasi-server (state=$NEXMARK_STATE)"
     exec "$DRASI_SERVER_BIN" --config "$SERVER_CFG" > "$LOG_DIR/drasi-server.log" 2>&1
 ) &
 SERVER_PID=$!
-sm_start --scenario nexmark_v1 --variant "grpc_q0_$NEXMARK_STATE" \
+sm_start --scenario nexmark_v1 --variant "grpc_${NEXMARK_QUERY}_$NEXMARK_STATE" \
     --server-bin "$DRASI_SERVER_BIN" --server-source "preset $DRASI_SERVER_BIN" --repo-root "$REPO_ROOT" \
-    --config "query=q0" --config "state=$NEXMARK_STATE" --config "events=$NEXMARK_EVENTS" \
+    --config "query=$NEXMARK_QUERY" --config "state=$NEXMARK_STATE" --config "events=$NEXMARK_EVENTS" \
     --config "seed=$NEXMARK_SEED" --config "generators=$NEXMARK_GENERATORS"
 sm_event server_started pid="$SERVER_PID"
 if ! wait_for_http "http://127.0.0.1:$DRASI_ADMIN_PORT/health" "drasi-server" 120; then
@@ -290,7 +299,7 @@ if [[ "$NEXMARK_STATE" == "persistent" ]]; then
     instance_hex="$(printf '%s' "$INSTANCE_ID" | od -An -v -tx1 | tr -d ' \n')"
     mkdir -p "$WORK_DIR/data/id-$instance_hex/index"
     # A persistent query needs a replayable source: the source's write-ahead
-    # log must hold every event sent, plus the probe.
+    # log must hold every event sent, plus the probe and end-marker events.
     WAL_MAX_EVENTS=$(( NEXMARK_EVENTS + 1000 ))
 fi
 
@@ -300,18 +309,21 @@ jq --arg uuid "$SOURCE_UUID" --argjson port "$DRASI_SOURCE_PORT" --arg state "$N
     | if $state == "persistent" then .durability = {enabled: true, max_events: $wal} else . end' \
     "$SCRIPT_DIR/components/source.json" > "$CONFIG_AUDIT_DIR/source.json"
 jq --arg uuid "$QUERY_UUID" '.name = .id | .id = $uuid' \
-    "$SCRIPT_DIR/components/q0.json" > "$CONFIG_AUDIT_DIR/q0.json"
-jq --arg uuid "$REACTION_UUID" --arg endpoint "grpc://127.0.0.1:$LOADER_PORT" \
-    '.name = .id | .id = $uuid | .endpoint = $endpoint' \
-    "$SCRIPT_DIR/components/q0_reaction.json" > "$CONFIG_AUDIT_DIR/q0_reaction.json"
+    "$SCRIPT_DIR/components/$NEXMARK_QUERY.json" > "$CONFIG_AUDIT_DIR/$NEXMARK_QUERY.json"
+# One reaction template for every query: it delivers this query's results to
+# the loader.
+jq --arg uuid "$REACTION_UUID" --arg name "$REACTION_NAME" --arg query "$NEXMARK_QUERY" \
+   --arg endpoint "grpc://127.0.0.1:$LOADER_PORT" \
+    '.id = $uuid | .name = $name | .queries = [$query] | .endpoint = $endpoint' \
+    "$SCRIPT_DIR/components/reaction.json" > "$CONFIG_AUDIT_DIR/reaction.json"
 
-log "Applying source, q0 and reaction"
+log "Applying source, $NEXMARK_QUERY and reaction"
 drasi_post /sources "$CONFIG_AUDIT_DIR/source.json"
 wait_running sources "$SOURCE_UUID" "source nexmark"
-drasi_post /queries "$CONFIG_AUDIT_DIR/q0.json"
-wait_running queries "$QUERY_UUID" "query q0"
-drasi_post /reactions "$CONFIG_AUDIT_DIR/q0_reaction.json"
-wait_running reactions "$REACTION_UUID" "reaction q0-out"
+drasi_post /queries "$CONFIG_AUDIT_DIR/$NEXMARK_QUERY.json"
+wait_running queries "$QUERY_UUID" "query $NEXMARK_QUERY"
+drasi_post /reactions "$CONFIG_AUDIT_DIR/reaction.json"
+wait_running reactions "$REACTION_UUID" "reaction $REACTION_NAME"
 
 # --- Run ----------------------------------------------------------------------
 

@@ -1,8 +1,6 @@
 {
   "kind": "grpc",
-  "id": "q0-out",
   "autoStart": true,
-  "queries": ["q0"],
   "endpoint": "grpc://127.0.0.1:50052",
   "outputFormat": "proto",
   "batching": {

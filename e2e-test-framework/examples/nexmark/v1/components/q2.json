@@ -1,0 +1,7 @@
+{
+  "id": "q2",
+  "autoStart": true,
+  "queryLanguage": "Cypher",
+  "inputs": ["nexmark"],
+  "query": "MATCH (b:Bid)\nWHERE b.auction % 123 = 0\nRETURN b.auction AS auction,\n       b.price AS price"
+}

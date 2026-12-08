@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! Builds, converts and encodes every event before the clock starts, and
-//! records what q0 must return: the number of bids and their digest.
+//! records what the query must return: its answer key, plus the probe and
+//! end-marker rows.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -22,24 +23,39 @@ use std::thread;
 use bytes::Bytes;
 use nexmark_generator::{Event, GeneratorConfig, NexmarkGenerator};
 
-use crate::digest::{Digest, Q0Row};
 use crate::mapping::{encode, to_source_change};
+use crate::query::{AnswerKey, Query};
 use crate::tracker::Expected;
 
 pub struct Prepared {
-    /// One encoded `SourceChange` per event, in stream order.
+    /// Every generated event, then the end marker, encoded in stream order.
     pub messages: Arc<Vec<Bytes>>,
+    /// Generated events (the run's N); excludes the end marker.
+    pub events: u64,
+    /// The warm-up probe's events, sent before the clock.
+    pub probe: Arc<Vec<Bytes>>,
     pub expected: Expected,
+    /// Encoded size of the generated events.
     pub encoded_bytes: u64,
 }
 
-/// Uses every available core; generation happens before the clock starts.
-pub fn prepare(config: &GeneratorConfig) -> anyhow::Result<Prepared> {
-    let threads = thread::available_parallelism().map_or(1, |n| n.get());
-    prepare_with_threads(config, threads)
+impl Prepared {
+    pub fn marker_events(&self) -> u64 {
+        self.messages.len() as u64 - self.events
+    }
 }
 
-pub fn prepare_with_threads(config: &GeneratorConfig, threads: usize) -> anyhow::Result<Prepared> {
+/// Uses every available core; generation happens before the clock starts.
+pub fn prepare(config: &GeneratorConfig, query: Query) -> anyhow::Result<Prepared> {
+    let threads = thread::available_parallelism().map_or(1, |n| n.get());
+    prepare_with_threads(config, query, threads)
+}
+
+pub fn prepare_with_threads(
+    config: &GeneratorConfig,
+    query: Query,
+    threads: usize,
+) -> anyhow::Result<Prepared> {
     let generator = NexmarkGenerator::new(config.clone())?;
     let total = generator.num_events();
     let threads = (threads.max(1) as u64).min(total);
@@ -53,7 +69,7 @@ pub fn prepare_with_threads(config: &GeneratorConfig, threads: usize) -> anyhow:
             .into_iter()
             .map(|range| {
                 let generator = &generator;
-                scope.spawn(move || build_part(generator, range))
+                scope.spawn(move || build_part(generator, query, range))
             })
             .collect();
         handles
@@ -62,53 +78,57 @@ pub fn prepare_with_threads(config: &GeneratorConfig, threads: usize) -> anyhow:
             .collect()
     });
 
-    let mut messages = Vec::with_capacity(total as usize);
-    let mut expected = Expected {
-        bids: 0,
-        digest: Digest::default(),
-    };
+    let mut messages = Vec::with_capacity(total as usize + 2);
+    let mut key = AnswerKey::new(query, false);
     let mut encoded_bytes = 0;
+    let mut latest = 0;
     for part in parts {
         messages.extend(part.messages);
-        expected.bids += part.bids;
-        expected.digest.merge(part.digest);
+        key.merge(part.key);
         encoded_bytes += part.encoded_bytes;
+        latest = latest.max(part.latest_date_time);
     }
+    let answer = key.finish();
+    let probe = query.probe();
+    let end = query.end_marker(latest);
+    messages.extend(end.changes.iter().map(encode));
     Ok(Prepared {
         messages: Arc::new(messages),
-        expected,
+        events: total,
+        probe: Arc::new(probe.changes.iter().map(encode).collect()),
+        expected: Expected {
+            query,
+            results: answer.digest.count,
+            digest: answer.digest,
+            probe_row: probe.row,
+            end_row: end.row,
+        },
         encoded_bytes,
     })
 }
 
 struct Part {
     messages: Vec<Bytes>,
-    bids: u64,
-    digest: Digest,
+    key: AnswerKey,
     encoded_bytes: u64,
+    latest_date_time: u64,
 }
 
-fn build_part(generator: &NexmarkGenerator, range: Range<u64>) -> Part {
+fn build_part(generator: &NexmarkGenerator, query: Query, range: Range<u64>) -> Part {
     let mut part = Part {
         messages: Vec::with_capacity((range.end - range.start) as usize),
-        bids: 0,
-        digest: Digest::default(),
+        key: AnswerKey::new(query, false),
         encoded_bytes: 0,
+        latest_date_time: 0,
     };
     for event in generator.events(range) {
-        if let Event::Bid(b) = &event.event {
-            part.bids += 1;
-            part.digest.add(
-                Q0Row {
-                    auction: b.auction,
-                    bidder: b.bidder,
-                    price: b.price,
-                    date_time: b.date_time,
-                    extra: b.extra.clone(),
-                }
-                .hash(),
-            );
-        }
+        part.key.observe(&event);
+        let date_time = match &event.event {
+            Event::Person(p) => p.date_time,
+            Event::Auction(a) => a.date_time,
+            Event::Bid(b) => b.date_time,
+        };
+        part.latest_date_time = part.latest_date_time.max(date_time);
         let bytes = encode(&to_source_change(&event));
         part.encoded_bytes += bytes.len() as u64;
         part.messages.push(bytes);
@@ -120,37 +140,49 @@ fn build_part(generator: &NexmarkGenerator, range: Range<u64>) -> Part {
 mod tests {
     use super::*;
     use crate::mapping::{to_source_change, SourceChange};
-    use nexmark_generator::{Event, NexmarkGenerator};
+    use nexmark_generator::NexmarkGenerator;
     use prost::Message;
 
     #[test]
     fn prepare_matches_generating_one_by_one() {
         let config = GeneratorConfig::new(5_000);
-        let prepared = prepare_with_threads(&config, 3).unwrap();
-        let generator = NexmarkGenerator::new(config).unwrap();
-        assert_eq!(prepared.messages.len(), 5_000);
-
-        let mut bids = 0;
-        let mut digest = Digest::default();
-        for (i, event) in generator.events(0..5_000).enumerate() {
-            let decoded = SourceChange::decode(prepared.messages[i].clone()).unwrap();
-            assert_eq!(decoded, to_source_change(&event), "position {i}");
-            if let Event::Bid(b) = &event.event {
-                bids += 1;
-                digest.add(
-                    Q0Row {
-                        auction: b.auction,
-                        bidder: b.bidder,
-                        price: b.price,
-                        date_time: b.date_time,
-                        extra: b.extra.clone(),
-                    }
-                    .hash(),
-                );
+        let generator = NexmarkGenerator::new(config.clone()).unwrap();
+        for query in Query::ALL {
+            let prepared = prepare_with_threads(&config, query, 3).unwrap();
+            assert_eq!(prepared.events, 5_000);
+            let mut key = AnswerKey::new(query, false);
+            let mut latest = 0;
+            for (i, event) in generator.events(0..5_000).enumerate() {
+                let decoded = SourceChange::decode(prepared.messages[i].clone()).unwrap();
+                assert_eq!(decoded, to_source_change(&event), "position {i}");
+                key.observe(&event);
+                latest = latest.max(match &event.event {
+                    Event::Person(p) => p.date_time,
+                    Event::Auction(a) => a.date_time,
+                    Event::Bid(b) => b.date_time,
+                });
             }
+            let digest = key.finish().digest;
+            assert_eq!(prepared.expected.digest, digest, "{query}");
+            assert_eq!(prepared.expected.results, digest.count, "{query}");
+
+            let end = query.end_marker(latest);
+            let tail: Vec<SourceChange> = prepared.messages[5_000..]
+                .iter()
+                .map(|b| SourceChange::decode(b.clone()).unwrap())
+                .collect();
+            assert_eq!(tail, end.changes, "{query}: the end marker comes last");
+            assert_eq!(prepared.marker_events(), end.changes.len() as u64);
+            assert_eq!(prepared.expected.end_row, end.row);
+            assert_eq!(prepared.expected.probe_row, query.probe().row);
+            assert_eq!(prepared.probe.len(), query.probe().changes.len());
         }
-        assert_eq!(prepared.expected, Expected { bids, digest });
-        assert_eq!(bids, 4_600);
+    }
+
+    #[test]
+    fn q0_expects_every_bid() {
+        let prepared = prepare_with_threads(&GeneratorConfig::new(5_000), Query::Q0, 2).unwrap();
+        assert_eq!(prepared.expected.results, 4_600);
     }
 
     #[test]
@@ -159,15 +191,17 @@ mod tests {
             num_event_generators: 8,
             ..GeneratorConfig::new(10_007)
         };
-        let one = prepare_with_threads(&config, 1).unwrap();
-        let many = prepare_with_threads(&config, 7).unwrap();
-        assert_eq!(one.expected, many.expected);
-        assert_eq!(one.encoded_bytes, many.encoded_bytes);
-        assert!(one.messages.iter().eq(many.messages.iter()));
+        for query in Query::ALL {
+            let one = prepare_with_threads(&config, query, 1).unwrap();
+            let many = prepare_with_threads(&config, query, 7).unwrap();
+            assert_eq!(one.expected, many.expected, "{query}");
+            assert_eq!(one.encoded_bytes, many.encoded_bytes);
+            assert!(one.messages.iter().eq(many.messages.iter()));
+        }
     }
 
     #[test]
     fn invalid_config_is_an_error() {
-        assert!(prepare_with_threads(&GeneratorConfig::new(0), 2).is_err());
+        assert!(prepare_with_threads(&GeneratorConfig::new(0), Query::Q0, 2).is_err());
     }
 }

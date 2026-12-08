@@ -12,34 +12,49 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Order-independent fingerprint of q0's result rows: the count plus the
+//! Result rows and their order-independent fingerprint: the count plus the
 //! wrapping sum of each row's 64-bit hash. It catches missing, extra and
 //! altered rows at any size in constant memory.
 
 use nexmark_generator::rng::mix64;
 use serde::Serialize;
 
-/// One q0 result row: `auction, bidder, price, dateTime, extra`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Q0Row {
-    pub auction: u64,
-    pub bidder: u64,
-    pub price: u64,
-    pub date_time: u64,
-    pub extra: String,
+/// One typed value of a result row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cell {
+    Int(i64),
+    Float(f64),
+    Text(String),
 }
 
-impl Q0Row {
-    /// FNV-1a over the fields in column order (numbers as little-endian u64,
-    /// the string length-prefixed), then the SplitMix64 finalizer so the sum
-    /// of many hashes stays well spread.
+/// One result row, its values in the query's column order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row(pub Vec<Cell>);
+
+impl Row {
+    /// FNV-1a over the values in column order, then the SplitMix64 finalizer so
+    /// the sum of many hashes stays well spread. Each value is written with a
+    /// type tag (so `1` and `1.0` differ); integers and float bit patterns as
+    /// little-endian u64, strings length-prefixed.
     pub fn hash(&self) -> u64 {
         let mut h = Fnv1a::new();
-        for n in [self.auction, self.bidder, self.price, self.date_time] {
-            h.write(&n.to_le_bytes());
+        for cell in &self.0 {
+            match cell {
+                Cell::Int(n) => {
+                    h.write(&[1]);
+                    h.write(&n.to_le_bytes());
+                }
+                Cell::Float(f) => {
+                    h.write(&[2]);
+                    h.write(&f.to_bits().to_le_bytes());
+                }
+                Cell::Text(s) => {
+                    h.write(&[3]);
+                    h.write(&(s.len() as u64).to_le_bytes());
+                    h.write(s.as_bytes());
+                }
+            }
         }
-        h.write(&(self.extra.len() as u64).to_le_bytes());
-        h.write(self.extra.as_bytes());
         mix64(h.0)
     }
 }
@@ -80,17 +95,17 @@ impl Fnv1a {
 mod tests {
     use super::*;
 
-    fn row(auction: u64, price: u64, extra: &str) -> Q0Row {
-        Q0Row {
-            auction,
-            bidder: 2001,
-            price,
-            date_time: 1_436_918_400_000,
-            extra: extra.to_string(),
-        }
+    fn row(auction: i64, price: i64, extra: &str) -> Row {
+        Row(vec![
+            Cell::Int(auction),
+            Cell::Int(2001),
+            Cell::Int(price),
+            Cell::Int(1_436_918_400_000),
+            Cell::Text(extra.to_string()),
+        ])
     }
 
-    fn digest_of(rows: &[Q0Row]) -> Digest {
+    fn digest_of(rows: &[Row]) -> Digest {
         let mut d = Digest::default();
         for r in rows {
             d.add(r.hash());
@@ -108,48 +123,34 @@ mod tests {
     }
 
     #[test]
-    fn changing_any_field_changes_the_hash() {
+    fn changing_any_value_changes_the_hash() {
         let base = row(1000, 512, "xyz");
-        let variants = [
-            Q0Row {
-                auction: 1001,
-                ..base.clone()
-            },
-            Q0Row {
-                bidder: 2002,
-                ..base.clone()
-            },
-            Q0Row {
-                price: 513,
-                ..base.clone()
-            },
-            Q0Row {
-                date_time: base.date_time + 1,
-                ..base.clone()
-            },
-            Q0Row {
-                extra: "xya".into(),
-                ..base.clone()
-            },
-        ];
-        for v in &variants {
-            assert_ne!(v.hash(), base.hash(), "{v:?}");
+        for i in 0..base.0.len() {
+            let mut v = base.clone();
+            v.0[i] = match &v.0[i] {
+                Cell::Int(n) => Cell::Int(n + 1),
+                Cell::Float(f) => Cell::Float(f + 1.0),
+                Cell::Text(s) => Cell::Text(format!("{s}!")),
+            };
+            assert_ne!(v.hash(), base.hash(), "column {i}");
         }
         assert_eq!(base.hash(), row(1000, 512, "xyz").hash());
     }
 
     #[test]
-    fn field_boundaries_are_unambiguous() {
-        // Same bytes split differently between fields must not collide.
-        let a = Q0Row {
-            extra: "ab".into(),
-            ..row(1, 1, "")
-        };
-        let b = Q0Row {
-            extra: "a".into(),
-            ..row(1, 1, "")
-        };
-        assert_ne!(a.hash(), b.hash());
+    fn value_types_and_boundaries_are_unambiguous() {
+        assert_ne!(
+            Row(vec![Cell::Int(1)]).hash(),
+            Row(vec![Cell::Float(1.0)]).hash()
+        );
+        let split = |a: &str, b: &str| Row(vec![Cell::Text(a.into()), Cell::Text(b.into())]);
+        assert_ne!(split("ab", "").hash(), split("a", "b").hash());
+        // The smallest float difference changes the hash.
+        let x = 0.908_f64 * 140.0;
+        assert_ne!(
+            Row(vec![Cell::Float(x)]).hash(),
+            Row(vec![Cell::Float(f64::from_bits(x.to_bits() + 1))]).hash()
+        );
     }
 
     #[test]

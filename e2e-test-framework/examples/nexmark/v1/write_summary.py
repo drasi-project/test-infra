@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Write summary.md for one q0 run.
+"""Write summary.md for one query's run (q0–q3).
 
     write_summary.py --artifacts DIR --interval SECS [--server VERSION]
 
@@ -30,6 +30,10 @@ DEVIATIONS = [
     "Events are generated before the clock by nexmark-loader (upstream generates inside the engine, "
     "and its CPU counts in Cores).",
     "Events enter Drasi through its gRPC source (upstream reads them in-process).",
+    "The query is the Cypher equivalent of upstream's SQL.",
+    "An end marker (one event; two for q3) follows the last event. The clock stops when its result "
+    "and every expected result have arrived, so the time covers every event (upstream: until the job "
+    "has processed every event). The marker isn't counted in Events.",
     "q0 results return over Drasi's gRPC reaction (adaptive batches up to 1,000, 10 ms flush, no "
     "duplicate payload); upstream discards them with the `blackhole` connector.",
     "State: `persistent` = Drasi's RocksDB indexes plus the source write-ahead log (upstream: RocksDB "
@@ -37,6 +41,14 @@ DEVIATIONS = [
     "One Drasi Server process with its own threading (upstream: parallelism 8 on 8-core workers).",
     "Flink mini-batch has no Drasi equivalent; Drasi runs with its defaults.",
 ]
+
+# Deviations that apply to one query only.
+QUERY_DEVIATIONS = {
+    "q1": ["q1's `price` (`0.908 * price`) is a 64-bit float; upstream's is an exact "
+           "DECIMAL(23, 3)."],
+    "q3": ["q3 joins auctions and persons with Drasi's synthetic join `SELLER` "
+           "(Auction.seller = Person.id), its equivalent of SQL `JOIN … ON`."],
+}
 
 
 def read(path):
@@ -56,7 +68,7 @@ def fmt(value, digits=3):
 
 def correctness(result):
     received = result["received_digest"]
-    got, want = received["count"], result["bids"]
+    got, want = received["count"], result["results"]
     if got < want:
         # The digest only means something once every result has arrived; the
         # Failure line says why the run stopped early.
@@ -89,14 +101,15 @@ def main():
     per_core = throughput / cores if throughput and cores else None
     verdict = "PASS" if result["passed"] else "FAIL"
     state = result["state"]
+    query = result["query"]
 
     lines = [
-        f"# Nexmark V1-derived q0: {verdict} (state: {state})",
+        f"# Nexmark V1-derived {query}: {verdict} (state: {state})",
         "",
-        "| Events | Bids | Time (s) | Throughput (events/s) | Drasi cores (avg) | Cores × time | "
+        "| Events | Results | Time (s) | Throughput (events/s) | Drasi cores (avg) | Cores × time | "
         "Throughput / core | Drasi peak RSS (MiB) |",
         "|---:|---:|---:|---:|---:|---:|---:|---:|",
-        f"| {fmt(result['events'])} | {fmt(result['bids'])} | {fmt(elapsed)} | {fmt(throughput, 0)} | "
+        f"| {fmt(result['events'])} | {fmt(result['results'])} | {fmt(elapsed)} | {fmt(throughput, 0)} | "
         f"{fmt(cores)} | {fmt(core_time)} | {fmt(per_core, 0)} | {fmt(process.get('rss_peak_mib'), 1)} |",
         "",
     ]
@@ -109,7 +122,8 @@ def main():
         "## Details",
         "",
         f"- **Timing:** ingest {fmt(t.get('ingest_s'))} s, then drain {fmt(t.get('drain_s'))} s. Ingest "
-        "ends when Drasi's source has accepted every event into its queues, not when they are processed.",
+        "ends when Drasi's source has accepted every event into its queues, not when they are processed; "
+        "the run ends when the end marker's result and every expected result have arrived.",
         f"- **Delivery:** {fmt(d['calls'])} reaction calls; items per call min {fmt(d['items_min'])}, "
         f"avg {fmt(d['items_avg'], 1)}, max {fmt(d['items_max'])}.",
         f"- **Correctness:** {correctness(result)}",
@@ -140,7 +154,7 @@ def main():
         "Nexmark V1-derived; not an official Nexmark result. Deviations from upstream V1:",
         "",
     ]
-    lines += [f"- {d}" for d in DEVIATIONS]
+    lines += [f"- {d}" for d in DEVIATIONS + QUERY_DEVIATIONS.get(query, [])]
     (root / "summary.md").write_text("\n".join(lines) + "\n")
 
 

@@ -1,0 +1,16 @@
+{
+  "id": "q3",
+  "autoStart": true,
+  "queryLanguage": "Cypher",
+  "inputs": ["nexmark"],
+  "joins": [
+    {
+      "id": "SELLER",
+      "keys": [
+        { "label": "Auction", "property": "seller" },
+        { "label": "Person", "property": "id" }
+      ]
+    }
+  ],
+  "query": "MATCH (a:Auction)-[:SELLER]->(p:Person)\nWHERE a.category = 10 AND p.state IN ['OR', 'ID', 'CA']\nRETURN p.name AS name,\n       p.city AS city,\n       p.state AS state,\n       a.id AS id"
+}

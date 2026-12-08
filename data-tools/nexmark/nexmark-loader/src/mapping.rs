@@ -31,14 +31,27 @@ use crate::proto::{
 /// The source's readable id. Drasi's gRPC source ignores it and fills in its
 /// own, but it keeps the messages self-describing.
 pub const SOURCE_ID: &str = "nexmark";
-/// `extra` value marking the warm-up probe bid; no generated bid can have it.
-pub const PROBE_EXTRA: &str = "nexmark-loader-probe";
+/// Text that marks the warm-up probe's events (a bid's `extra`, a person's
+/// `name`); no generated event contains it.
+pub const PROBE_TAG: &str = "nexmark-loader-probe";
+/// Text that marks the end marker's events, as `PROBE_TAG` does the probe's.
+pub const END_TAG: &str = "nexmark-loader-end";
 
 const NS_PER_MS: u64 = 1_000_000;
 
 pub fn to_source_change(event: &GeneratedEvent) -> SourceChange {
+    change(event, None)
+}
+
+/// A probe or end-marker event, under its own element id so it can never
+/// collide with a generated event's.
+pub fn marker_change(event: &GeneratedEvent, element_id: &str) -> SourceChange {
+    change(event, Some(element_id))
+}
+
+fn change(event: &GeneratedEvent, element_id: Option<&str>) -> SourceChange {
     let mut fields = BTreeMap::new();
-    let (label, element_id, date_time) = match &event.event {
+    let (label, element_id_of_event, date_time) = match &event.event {
         Event::Person(p) => {
             number(&mut fields, "id", p.id);
             text(&mut fields, "name", &p.name);
@@ -74,15 +87,8 @@ pub fn to_source_change(event: &GeneratedEvent) -> SourceChange {
             ("Bid", format!("bid:{}", event.event_id), b.date_time)
         }
     };
+    let element_id = element_id.map_or(element_id_of_event, str::to_string);
     node_insert(label, element_id, date_time, fields)
-}
-
-/// The warm-up bid sent before the clock starts. Its q0 row is all zeros plus
-/// `PROBE_EXTRA`, so the result checker can recognise it.
-pub fn probe_change() -> SourceChange {
-    let mut fields = BTreeMap::new();
-    bid_fields(&mut fields, [0, 0, 0, 0], "", "", PROBE_EXTRA);
-    node_insert("Bid", "probe:0".to_string(), 0, fields)
 }
 
 pub fn encode(change: &SourceChange) -> Bytes {
@@ -318,13 +324,12 @@ mod tests {
     }
 
     #[test]
-    fn probe_is_a_bid_node_with_marker_values() {
-        let change = probe_change();
-        let metadata = node(&change).metadata.as_ref().unwrap();
-        assert_eq!(metadata.reference.as_ref().unwrap().element_id, "probe:0");
-        assert_eq!(metadata.labels, vec!["Bid".to_string()]);
-        let fields = props(&change);
-        assert!(fields.contains(&("extra".into(), Kind::StringValue(PROBE_EXTRA.into()))));
-        assert!(fields.contains(&("price".into(), Kind::NumberValue(0.0))));
+    fn marker_change_keeps_the_event_but_uses_the_given_element_id() {
+        let event = sample_bid();
+        let marker = marker_change(&event, "end:bid");
+        let metadata = node(&marker).metadata.as_ref().unwrap();
+        assert_eq!(metadata.reference.as_ref().unwrap().element_id, "end:bid");
+        assert_eq!(props(&marker), props(&to_source_change(&event)));
+        assert_eq!(marker.timestamp, to_source_change(&event).timestamp);
     }
 }

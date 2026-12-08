@@ -8,13 +8,15 @@ from pathlib import Path
 WRITE_SUMMARY = str(Path(__file__).with_name("write_summary.py"))
 
 
-def result(received_count, received_sum=7, passed=False):
+def result(received_count, received_sum=7, passed=False, query="q0"):
     return {
+        "query": query,
         "passed": passed,
         "failure": None if passed else "timed out after 120s sending events",
         "state": "memory",
         "events": 1000,
-        "bids": 920,
+        "marker_events": 1,
+        "results": 920,
         "seed": 0,
         "generators": 1,
         "generator_version": "0.1.0",
@@ -29,13 +31,16 @@ def result(received_count, received_sum=7, passed=False):
     }
 
 
-def correctness_line(res):
+def summary(res):
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "nexmark_v1_result.json").write_text(json.dumps(res))
         subprocess.run([sys.executable, WRITE_SUMMARY, "--artifacts", tmp, "--interval", "0.25"],
                        check=True)
-        lines = Path(tmp, "summary.md").read_text().splitlines()
-    return next(line for line in lines if line.startswith("- **Correctness:**"))
+        return Path(tmp, "summary.md").read_text()
+
+
+def correctness_line(res):
+    return next(line for line in summary(res).splitlines() if line.startswith("- **Correctness:**"))
 
 
 class CorrectnessLine(unittest.TestCase):
@@ -53,6 +58,22 @@ class CorrectnessLine(unittest.TestCase):
     def test_complete_run_with_altered_rows_is_a_mismatch(self):
         line = correctness_line(result(received_count=920, received_sum=8))
         self.assertIn("DOES NOT match", line)
+
+
+class PerQuery(unittest.TestCase):
+    def test_title_names_the_query(self):
+        self.assertTrue(summary(result(920, passed=True, query="q2")).startswith(
+            "# Nexmark V1-derived q2: PASS (state: memory)"))
+
+    def test_only_that_querys_deviations_are_listed(self):
+        q1 = summary(result(920, passed=True, query="q1"))
+        self.assertIn("DECIMAL(23, 3)", q1)
+        self.assertNotIn("SELLER", q1)
+        q3 = summary(result(920, passed=True, query="q3"))
+        self.assertIn("SELLER", q3)
+        self.assertNotIn("DECIMAL", q3)
+        for text in (q1, q3):
+            self.assertIn("end marker", text)
 
 
 if __name__ == "__main__":

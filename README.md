@@ -11,7 +11,7 @@ test-infra/
     ├── gdelt/             # GDELT news data tools
     ├── wikidata/          # Wikidata query tools
     ├── redis/             # Redis stream utilities
-    └── nexmark/           # Nexmark benchmark event generator
+    └── nexmark/           # Nexmark benchmark event generator and loader
 ```
 
 ## E2E Test Framework
@@ -41,6 +41,7 @@ The `data-tools/` directory contains CLI utilities for working with external dat
 | `wikidata/wikidata-cli` | Queries Wikidata for entity information |
 | `redis/redis-stream-cli` | Utilities for Redis stream operations |
 | `nexmark/nexmark-generator` | Generates repeatable Nexmark benchmark events (Person, Auction, Bid) |
+| `nexmark/nexmark-loader` | Feeds Nexmark events into Drasi Server over gRPC and times the q0 benchmark ([how to run](e2e-test-framework/examples/nexmark/v1/README.md)) |
 
 ## Development Setup
 

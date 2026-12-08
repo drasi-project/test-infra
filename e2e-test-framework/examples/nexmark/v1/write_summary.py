@@ -54,6 +54,17 @@ def fmt(value, digits=3):
     return f"{value:,}"
 
 
+def correctness(result):
+    received = result["received_digest"]
+    got, want = received["count"], result["bids"]
+    if got < want:
+        # The digest only means something once every result has arrived; the
+        # Failure line says why the run stopped early.
+        return f"incomplete: {fmt(got)} of {fmt(want)} results arrived, so the digest was not compared."
+    verdict = "matches" if received == result["expected_digest"] else "DOES NOT match"
+    return f"{fmt(got)} of {fmt(want)} results; digest {verdict}."
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts", required=True)
@@ -101,8 +112,7 @@ def main():
         "ends when Drasi's source has accepted every event into its queues, not when they are processed.",
         f"- **Delivery:** {fmt(d['calls'])} reaction calls; items per call min {fmt(d['items_min'])}, "
         f"avg {fmt(d['items_avg'], 1)}, max {fmt(d['items_max'])}.",
-        f"- **Correctness:** {fmt(result['received_digest']['count'])} of {fmt(result['bids'])} results; "
-        f"digest {'matches' if result['received_digest'] == result['expected_digest'] else 'DOES NOT match'}.",
+        f"- **Correctness:** {correctness(result)}",
         f"- **Loader:** pre-generation {fmt(loader['prepare_s'])} s "
         f"({fmt(loader['encoded_bytes'] / 1048576, 1)} MiB encoded); CPU in the window "
         f"{fmt(loader.get('cpu_s_in_window'))} s; peak RSS {fmt(loader['max_rss_bytes'] / 1048576, 1)} MiB.",

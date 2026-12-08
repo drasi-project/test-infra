@@ -26,4 +26,7 @@ pub mod tables;
 
 pub use config::{ConfigError, GeneratorConfig};
 pub use generator::NexmarkGenerator;
+
+/// This crate's version: part of a dataset's identity (see the README).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use model::{Auction, Bid, Event, EventKind, GeneratedEvent, Person};

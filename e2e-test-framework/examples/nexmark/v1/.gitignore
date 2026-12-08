@@ -1,0 +1,3 @@
+# Per-run scratch (server data, start file) and run outputs.
+.work/
+artifacts/

@@ -1,0 +1,34 @@
+# Drasi Server config for the Nexmark V1-derived benchmark, NEXMARK_STATE=memory.
+#
+# Identical to drasi_server.persistent.yaml except for `persistIndex`: Drasi
+# keeps its indexes in memory. This is lighter than upstream Nexmark V1, which
+# runs Flink with the RocksDB state backend, so results from this mode are
+# always labelled and are never the headline.
+#
+# The instance starts empty; run_q0.sh applies the source, q0 and the reaction
+# through the instance API.
+
+apiVersion: drasi.io/v1
+host: "0.0.0.0"
+port: 8080
+logLevel: info
+persistConfig: false
+
+# Load the plugins next to the server binary ($(dirname DRASI_SERVER_BIN)/plugins).
+autoInstallPlugins: false
+verifyPlugins: false
+plugins:
+  - ref: source/grpc
+  - ref: reaction/grpc
+
+telemetry:
+  profile: basic
+  metrics:
+    backend: prometheus
+    processMetrics: true
+
+instances:
+  - id: nexmark
+    sources: []
+    queries: []
+    reactions: []

@@ -1,0 +1,16 @@
+{
+  "id": "q8",
+  "autoStart": true,
+  "queryLanguage": "Cypher",
+  "inputs": ["nexmark"],
+  "joins": [
+    {
+      "id": "SELLER",
+      "keys": [
+        { "label": "Auction", "property": "seller" },
+        { "label": "Person", "property": "id" }
+      ]
+    }
+  ],
+  "query": "MATCH (a:Auction)-[:SELLER]->(p:Person)\nWHERE p.dateTime - p.dateTime % 10000 = a.dateTime - a.dateTime % 10000\nWITH p.id AS id, p.name AS name, p.dateTime - p.dateTime % 10000 AS starttime, count(a) AS auctions\nRETURN id, name, starttime AS stime"
+}

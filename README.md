@@ -41,7 +41,7 @@ The `data-tools/` directory contains CLI utilities for working with external dat
 | `wikidata/wikidata-cli` | Queries Wikidata for entity information |
 | `redis/redis-stream-cli` | Utilities for Redis stream operations |
 | `nexmark/nexmark-generator` | Generates repeatable Nexmark benchmark events (Person, Auction, Bid) |
-| `nexmark/nexmark-loader` | Feeds Nexmark events into Drasi Server over gRPC and times the q0 benchmark ([how to run](e2e-test-framework/examples/nexmark/v1/README.md)) |
+| `nexmark/nexmark-loader` | Feeds Nexmark events into Drasi Server over gRPC and times one Nexmark query ([how to run](e2e-test-framework/examples/nexmark/v1/README.md)) |
 
 ## Development Setup
 

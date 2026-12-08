@@ -37,13 +37,14 @@ struct Cli {
 enum Command {
     /// Run one query's benchmark against a running Drasi Server.
     Run(RunArgs),
-    /// Print the rows a query must return for the events, as JSON lines.
+    /// Print the rows a query must return for the events (its final result
+    /// set), as JSON lines.
     Expected(EventArgs),
 }
 
 #[derive(clap::Args)]
 struct EventArgs {
-    /// Query: q0, q1, q2 or q3.
+    /// Query: q0, q1, q2, q3, q4 or q8.
     #[arg(long)]
     query: Query,
     /// Number of Nexmark events.
@@ -90,7 +91,8 @@ struct RunArgs {
     /// Limit for each phase (start signal, probe, sending, results).
     #[arg(long, default_value_t = 600)]
     timeout_secs: u64,
-    /// Wait after completion for any unexpected extra result.
+    /// Time results still in flight get after the end marker's result, and the
+    /// wait after completion for any unexpected extra result.
     #[arg(long, default_value_t = 2.0)]
     settle_secs: f64,
     /// Drasi's state mode, recorded with the result.

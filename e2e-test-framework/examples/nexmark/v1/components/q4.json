@@ -1,0 +1,16 @@
+{
+  "id": "q4",
+  "autoStart": true,
+  "queryLanguage": "Cypher",
+  "inputs": ["nexmark"],
+  "joins": [
+    {
+      "id": "AUCTION",
+      "keys": [
+        { "label": "Bid", "property": "auction" },
+        { "label": "Auction", "property": "id" }
+      ]
+    }
+  ],
+  "query": "MATCH (b:Bid)-[:AUCTION]->(a:Auction)\nWHERE b.dateTime >= a.dateTime AND b.dateTime <= a.expires\nWITH a.id AS auction, a.category AS category, max(b.price) AS final\nRETURN category AS id,\n       toInteger(avg(final)) AS final"
+}

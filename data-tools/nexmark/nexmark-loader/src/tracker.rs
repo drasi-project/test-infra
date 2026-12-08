@@ -12,20 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Checks every result the reaction delivers and keeps the running count and
-//! digest. Rules (any violation fails the run):
+//! Checks every result the reaction delivers and keeps the digest of the
+//! query's current result set. Rules (any violation fails the run):
 //! - every call carries the expected query id (the query's UUID);
-//! - every item is an ADD whose row has exactly the query's columns, each of
-//!   the right type;
-//! - the probe row may arrive once;
-//! - no other row may arrive before the clock starts;
-//! - the end marker's row may arrive once;
-//! - no more rows than expected may arrive.
+//! - every row has exactly the query's columns, each of the right type;
+//! - queries that only add rows (q0–q3, q8) receive only ADD items, and never
+//!   more rows than expected;
+//! - for queries whose rows change (q4), every item carries the row's
+//!   `row_signature`, its group's stable identity. ADD and UPDATE set that
+//!   group's row and DELETE removes it, so the live result set is keyed by
+//!   signature as Drasi's own result index is. `before` isn't used: Drasi sends
+//!   a new aggregate group as an UPDATE from a default row that was never
+//!   added. An item older (by `sequence`) than the group's current row is
+//!   ignored;
+//! - the probe row may arrive once; no other row may arrive before the clock
+//!   starts;
+//! - the end marker's row may arrive once, and probe and end-marker rows are
+//!   never deleted.
 //!
-//! The run is complete when the end marker's row and every expected row have
-//! arrived, in either order: the reaction may deliver results out of order.
+//! The run is complete when the end marker's row has arrived and the result
+//! set is the expected one: every expected row has arrived (rows only added),
+//! or the live result set equals the answer key (rows that change).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -53,8 +62,10 @@ pub struct Expected {
 pub struct Snapshot {
     pub probe_received: u32,
     pub marker_received: u32,
+    /// The result set received so far (live, for queries whose rows change).
     pub received: Digest,
-    /// When the expected number of rows was reached.
+    /// When the result set last became the expected one: the expected number
+    /// of rows (rows only added) or the answer key (rows that change).
     pub completed_at: Option<Instant>,
     pub completed_at_ns: Option<u64>,
     /// When the end marker's row arrived.
@@ -68,9 +79,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Every expected row and the end marker's row have arrived.
-    pub fn done(&self, expected_results: u64) -> bool {
-        self.marker_received == 1 && self.received.count == expected_results
+    /// The end marker's row has arrived and the result set is complete.
+    pub fn done(&self, expected: &Expected) -> bool {
+        self.marker_received == 1
+            && if expected.query.changes_results() {
+                self.received == expected.digest
+            } else {
+                self.received.count == expected.results
+            }
     }
 }
 
@@ -85,6 +101,9 @@ pub struct Tracker {
 struct State {
     timed: bool,
     snapshot: Snapshot,
+    /// Rows that change: each group's current row by `row_signature`, with the
+    /// `sequence` of the item that set it.
+    live: HashMap<u64, (u64, Row)>,
 }
 
 impl Tracker {
@@ -139,6 +158,13 @@ impl Tracker {
         }
         let expected = &self.expected;
         let q = expected.query;
+        if q.changes_results() && s.received != expected.digest {
+            return Err(format!(
+                "the {q} result set doesn't match the answer key: {} rows (expected {}), \
+                 digest sum {:#018x} (expected {:#018x})",
+                s.received.count as i64, expected.results, s.received.sum, expected.digest.sum
+            ));
+        }
         if s.received.count < expected.results {
             return Err(format!(
                 "missing {} of {} {q} results",
@@ -169,49 +195,42 @@ impl Tracker {
                 result.query_id, self.query_id
             ));
         }
+        let changing = q.changes_results();
+        let matched_before = state.snapshot.received == self.expected.digest;
         for item in &result.results {
-            if item.item_type != QueryResultItemType::Add as i32 {
-                return Err(format!(
-                    "unexpected result item type {} (only ADD is valid for {q})",
-                    item.item_type
-                ));
-            }
-            let after = item
-                .after
-                .as_ref()
-                .ok_or("an ADD item has no `after` row")?;
-            let row = parse_row(q, after)?;
-            let snapshot = &mut state.snapshot;
-            if row == self.expected.probe_row {
-                snapshot.probe_received += 1;
-                if snapshot.probe_received > 1 {
-                    return Err("the probe result arrived more than once".into());
+            let row = |side: &Option<Struct>, name: &str| -> Result<Row, String> {
+                parse_row(q, side.as_ref().ok_or(format!("an item has no `{name}` row"))?)
+            };
+            let kind = QueryResultItemType::try_from(item.item_type);
+            match kind {
+                Ok(QueryResultItemType::Add) if !changing => {
+                    self.add_row(state, row(&item.after, "after")?)?
                 }
-                continue;
-            }
-            if !state.timed {
-                return Err(format!("a {q} result arrived before the clock started"));
-            }
-            if row == self.expected.end_row {
-                snapshot.marker_received += 1;
-                if snapshot.marker_received > 1 {
-                    return Err("the end marker's result arrived more than once".into());
+                Ok(QueryResultItemType::Add | QueryResultItemType::Update) if changing => {
+                    let after = row(&item.after, "after")?;
+                    self.set_row(state, item.row_signature, item.sequence, after)?
                 }
-                snapshot.marker_at = Some(Instant::now());
-                snapshot.marker_at_ns = Some(now_ns());
-                continue;
+                Ok(QueryResultItemType::Delete) if changing => {
+                    let before = row(&item.before, "before")?;
+                    self.delete_row(state, item.row_signature, item.sequence, before)?
+                }
+                _ => {
+                    return Err(format!(
+                        "unexpected result item type {} for {q} (it {})",
+                        item.item_type,
+                        if changing {
+                            "accepts ADD, UPDATE and DELETE"
+                        } else {
+                            "only adds rows"
+                        }
+                    ))
+                }
             }
-            snapshot.received.add(row.hash());
-            if snapshot.received.count > self.expected.results {
-                return Err(format!(
-                    "more {q} results than expected ({})",
-                    self.expected.results
-                ));
-            }
-            if snapshot.received.count == self.expected.results {
-                snapshot.completed_at = Some(Instant::now());
-                snapshot.completed_at_ns = Some(now_ns());
-            }
+        }
+        let snapshot = &mut state.snapshot;
+        if changing && !matched_before && snapshot.received == self.expected.digest {
+            snapshot.completed_at = Some(Instant::now());
+            snapshot.completed_at_ns = Some(now_ns());
         }
         let items = result.results.len() as u64;
         if state.timed {
@@ -226,6 +245,87 @@ impl Tracker {
             s.calls += 1;
         }
         Ok(items as u32)
+    }
+
+    fn add_row(&self, state: &mut State, row: Row) -> Result<(), String> {
+        let q = self.expected.query;
+        let snapshot = &mut state.snapshot;
+        if row == self.expected.probe_row {
+            snapshot.probe_received += 1;
+            if snapshot.probe_received > 1 {
+                return Err("the probe result arrived more than once".into());
+            }
+            return Ok(());
+        }
+        if !state.timed {
+            return Err(format!("a {q} result arrived before the clock started"));
+        }
+        if row == self.expected.end_row {
+            snapshot.marker_received += 1;
+            if snapshot.marker_received > 1 {
+                return Err("the end marker's result arrived more than once".into());
+            }
+            snapshot.marker_at = Some(Instant::now());
+            snapshot.marker_at_ns = Some(now_ns());
+            return Ok(());
+        }
+        snapshot.received.add(row.hash());
+        if !q.changes_results() {
+            if snapshot.received.count > self.expected.results {
+                return Err(format!(
+                    "more {q} results than expected ({})",
+                    self.expected.results
+                ));
+            }
+            if snapshot.received.count == self.expected.results {
+                snapshot.completed_at = Some(Instant::now());
+                snapshot.completed_at_ns = Some(now_ns());
+            }
+        }
+        Ok(())
+    }
+
+    /// Rows that change: sets the row of the group `signature`.
+    fn set_row(&self, state: &mut State, signature: u64, sequence: u64, row: Row) -> Result<(), String> {
+        let q = self.expected.query;
+        if row == self.expected.probe_row || row == self.expected.end_row {
+            return self.add_row(state, row);
+        }
+        if !state.timed {
+            return Err(format!("a {q} result arrived before the clock started"));
+        }
+        if signature == 0 {
+            return Err(format!("a {q} result item has no row_signature"));
+        }
+        let received = &mut state.snapshot.received;
+        match state.live.get(&signature) {
+            Some((current, _)) if sequence < *current => return Ok(()),
+            Some((_, old)) => received.remove(old.hash()),
+            None => {}
+        }
+        received.add(row.hash());
+        state.live.insert(signature, (sequence, row));
+        Ok(())
+    }
+
+    /// Rows that change: removes the row of the group `signature`.
+    fn delete_row(&self, state: &mut State, signature: u64, sequence: u64, row: Row) -> Result<(), String> {
+        let q = self.expected.query;
+        if row == self.expected.probe_row || row == self.expected.end_row {
+            return Err(format!("a {q} probe or end-marker row was deleted"));
+        }
+        if !state.timed {
+            return Err(format!("a {q} result changed before the clock started"));
+        }
+        match state.live.get(&signature) {
+            None => Err(format!("a deleted {q} row was never added")),
+            Some((current, _)) if sequence < *current => Ok(()),
+            Some(_) => {
+                let (_, old) = state.live.remove(&signature).expect("present");
+                state.snapshot.received.remove(old.hash());
+                Ok(())
+            }
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -368,10 +468,10 @@ mod tests {
         let s = t.snapshot();
         assert_eq!(s.received.count, 5);
         assert!(s.completed_at_ns.is_some());
-        assert!(!s.done(5), "the end marker has not arrived");
+        assert!(!s.done(t.expected()), "the end marker has not arrived");
         assert!(t.verify().unwrap_err().contains("end marker"));
         assert_eq!(t.handle(&batch(&[end()])), Ok(1));
-        assert!(t.snapshot().done(5));
+        assert!(t.snapshot().done(t.expected()));
         assert_eq!(t.verify(), Ok(()));
     }
 
@@ -384,9 +484,9 @@ mod tests {
         assert_eq!(t.handle(&batch(&first)), Ok(2));
         let s = t.snapshot();
         assert_eq!((s.marker_received, s.received.count), (1, 1));
-        assert!(!s.done(3));
+        assert!(!s.done(t.expected()));
         assert_eq!(t.handle(&batch(&rows[1..])), Ok(2));
-        assert!(t.snapshot().done(3));
+        assert!(t.snapshot().done(t.expected()));
         assert_eq!(t.verify(), Ok(()));
     }
 
@@ -452,7 +552,8 @@ mod tests {
             let t = started(&rows);
             let mut b = batch(&rows);
             b.results[0].item_type = kind as i32;
-            assert!(t.handle(&b).is_err(), "{kind:?}");
+            let err = t.handle(&b).unwrap_err();
+            assert!(err.contains("only adds rows"), "{kind:?}: {err}");
         }
     }
 
@@ -521,6 +622,118 @@ mod tests {
         let t = started(&rows);
         assert_eq!(t.handle(&batch(&rows[..2])), Ok(2));
         assert!(t.verify().unwrap_err().contains("missing"));
+    }
+
+    fn q4_row(category: i64, average: i64) -> Row {
+        Row(vec![Cell::Int(category), Cell::Int(average)])
+    }
+
+    /// An item for group `signature`, as the reaction sends q4's changes.
+    fn item(
+        kind: QueryResultItemType,
+        signature: u64,
+        sequence: u64,
+        before: Option<&Row>,
+        after: Option<&Row>,
+    ) -> QueryResultItem {
+        QueryResultItem {
+            item_type: kind as i32,
+            row_signature: signature,
+            sequence,
+            before: before.map(|r| row_struct(Query::Q4, r)),
+            after: after.map(|r| row_struct(Query::Q4, r)),
+            ..Default::default()
+        }
+    }
+
+    fn call(items: Vec<QueryResultItem>) -> QueryResult {
+        QueryResult {
+            query_id: QID.into(),
+            results: items,
+            timestamp: None,
+        }
+    }
+
+    /// A q4 tracker expecting categories 10 → 7 and 11 → 3, clock started.
+    fn q4_tracker() -> Tracker {
+        let t = Tracker::new(QID, expected_for(Query::Q4, &[q4_row(10, 7), q4_row(11, 3)]));
+        t.start_clock();
+        t
+    }
+
+    fn end_q4() -> Row {
+        Query::Q4.end_marker(9).row
+    }
+
+    #[test]
+    fn changing_results_follow_each_groups_signature() {
+        use QueryResultItemType::{Delete, Update};
+        let t = q4_tracker();
+        let calls = [
+            // A new group arrives as an UPDATE from a default row that was
+            // never added; `before` must be ignored.
+            vec![
+                item(Update, 10, 1, Some(&q4_row(10, 0)), Some(&q4_row(10, 5))),
+                item(Update, 12, 1, Some(&q4_row(12, 0)), Some(&q4_row(12, 1))),
+            ],
+            vec![
+                item(Update, 10, 2, Some(&q4_row(10, 5)), Some(&q4_row(10, 6))),
+                item(Delete, 12, 2, Some(&q4_row(12, 1)), None),
+            ],
+            vec![item(Update, 2, 3, Some(&q4_row(2, 0)), Some(&end_q4()))],
+            vec![item(Update, 10, 4, Some(&q4_row(10, 6)), Some(&q4_row(10, 7)))],
+        ];
+        for c in calls {
+            t.handle(&call(c)).unwrap();
+            assert!(!t.snapshot().done(t.expected()));
+        }
+        t.handle(&call(vec![item(Update, 11, 5, Some(&q4_row(11, 0)), Some(&q4_row(11, 3)))]))
+            .unwrap();
+        let s = t.snapshot();
+        assert_eq!(s.received.count, 2);
+        assert!(s.done(t.expected()));
+        assert!(s.completed_at.is_some());
+        assert_eq!(t.verify(), Ok(()));
+    }
+
+    #[test]
+    fn an_older_change_to_a_group_is_ignored() {
+        use QueryResultItemType::Update;
+        let t = q4_tracker();
+        t.handle(&call(vec![item(Update, 10, 9, None, Some(&q4_row(10, 7)))])).unwrap();
+        t.handle(&call(vec![item(Update, 10, 4, None, Some(&q4_row(10, 5)))])).unwrap();
+        t.handle(&call(vec![item(Update, 11, 9, None, Some(&q4_row(11, 3)))])).unwrap();
+        t.handle(&call(vec![item(Update, 2, 9, None, Some(&end_q4()))])).unwrap();
+        assert!(t.snapshot().done(t.expected()));
+        assert_eq!(t.verify(), Ok(()));
+    }
+
+    #[test]
+    fn a_wrong_final_value_fails_verify() {
+        use QueryResultItemType::Update;
+        let t = q4_tracker();
+        for (sig, r) in [(10, q4_row(10, 8)), (11, q4_row(11, 3)), (2, end_q4())] {
+            t.handle(&call(vec![item(Update, sig, 1, None, Some(&r))])).unwrap();
+        }
+        assert!(!t.snapshot().done(t.expected()));
+        assert!(t.verify().unwrap_err().contains("answer key"));
+    }
+
+    #[test]
+    fn invalid_changes_fail() {
+        use QueryResultItemType::{Delete, Update};
+        let t = q4_tracker();
+        t.handle(&call(vec![item(Update, 2, 1, None, Some(&end_q4()))])).unwrap();
+        let err = t.handle(&call(vec![item(Delete, 2, 2, Some(&end_q4()), None)])).unwrap_err();
+        assert!(err.contains("end-marker"), "{err}");
+
+        let t = q4_tracker();
+        let err = t.handle(&call(vec![item(Delete, 10, 1, Some(&q4_row(10, 1)), None)])).unwrap_err();
+        assert!(err.contains("never added"), "{err}");
+
+        let t = q4_tracker();
+        let err = t.handle(&call(vec![item(Update, 0, 1, None, Some(&q4_row(10, 1)))])).unwrap_err();
+        assert!(err.contains("row_signature"), "{err}");
     }
 
     #[test]

@@ -107,9 +107,9 @@ cargo run -- --help
 cd data-tools/nexmark/nexmark-generator
 cargo run --release -- --events 1000
 
-# Nexmark q0 benchmark against a local Drasi Server (builds nexmark-loader; needs protoc)
+# One Nexmark query (q0-q3, q8; q4 is blocked by a Drasi bug) against a local Drasi Server (builds nexmark-loader; needs protoc)
 cd e2e-test-framework/examples/nexmark/v1
-DRASI_SERVER_BIN=/path/to/drasi-server NEXMARK_STATE=memory ./run_q0.sh
+DRASI_SERVER_BIN=/path/to/drasi-server NEXMARK_QUERY=q1 NEXMARK_STATE=memory ./run.sh
 ```
 
 ## Architecture

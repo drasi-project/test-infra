@@ -18,8 +18,10 @@
 //! 3. Wait for the start signal.
 //! 4. Send the warm-up probe.
 //! 5. Start the clock, stream every event followed by the end marker, and wait
-//!    for the end marker's result and every expected result.
-//! 6. Stop the clock, let late results arrive, and verify.
+//!    for the end marker's result.
+//! 6. Give results still in flight the settle time to arrive, until the result
+//!    set is the expected one.
+//! 7. Stop the clock, let late results arrive, and verify.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -60,7 +62,8 @@ pub struct RunConfig {
     pub start: StartSignal,
     /// Limit for each phase: start signal, probe, sending, results.
     pub timeout: Duration,
-    /// Time to wait after completion for any unexpected extra result.
+    /// Time results still in flight get after the end marker's result, and
+    /// time to wait after completion for any unexpected extra result.
     pub settle: Duration,
     /// Drasi's state mode, recorded with the result (`persistent`, `memory`).
     pub state: String,
@@ -217,11 +220,27 @@ async fn measure(
         + ingest.finished_at.duration_since(started).as_nanos() as u64;
     report.timings.t_ingested_ns = Some(ingested_ns);
 
-    let expected = tracker.expected().results;
-    let query = tracker.expected().query;
-    let deadline = started + config.timeout;
-    let complete = wait_until(tracker, deadline, |s| {
-        s.done(expected) || s.failure.is_some()
+    let expected = tracker.expected().clone();
+    let query = expected.query;
+    let marker = wait_until(tracker, started + config.timeout, |s| {
+        s.marker_received > 0 || s.failure.is_some()
+    })
+    .await;
+    if let Some(failure) = tracker.snapshot().failure {
+        return Err(failure);
+    }
+    if !marker {
+        return Err(format!(
+            "timed out after {}s waiting for the end marker's result \
+             ({} of {} {query} result rows received)",
+            config.timeout.as_secs_f64(),
+            tracker.snapshot().received.count as i64,
+            expected.results
+        ));
+    }
+    // Drasi has processed every event; only results still in flight remain.
+    let complete = wait_until(tracker, Instant::now() + config.settle, |s| {
+        s.done(&expected) || s.failure.is_some()
     })
     .await;
     if let Some(failure) = tracker.snapshot().failure {
@@ -230,14 +249,15 @@ async fn measure(
     if !complete {
         let s = tracker.snapshot();
         return Err(format!(
-            "timed out after {}s waiting for {query} results: received {} of {expected}, \
-             end marker {}",
-            config.timeout.as_secs_f64(),
-            s.received.count,
-            if s.marker_received == 1 {
-                "received"
+            "{}s after the end marker's result, the {query} results were still incomplete \
+             or wrong: {} result rows (expected {}), digest {}",
+            config.settle.as_secs_f64(),
+            s.received.count as i64,
+            expected.results,
+            if s.received == expected.digest {
+                "matches"
             } else {
-                "not received"
+                "differs"
             }
         ));
     }

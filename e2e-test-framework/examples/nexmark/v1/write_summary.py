@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Write summary.md for one query's run (q0–q3).
+"""Write summary.md for one query's run (q0–q4, q8).
 
     write_summary.py --artifacts DIR --interval SECS [--server VERSION]
 
@@ -31,7 +31,7 @@ DEVIATIONS = [
     "and its CPU counts in Cores).",
     "Events enter Drasi through its gRPC source (upstream reads them in-process).",
     "The query is the Cypher equivalent of upstream's SQL.",
-    "An end marker (one event; two for q3) follows the last event. The clock stops when its result "
+    "An end marker (one event; two for q3, q4 and q8) follows the last event. The clock stops when its result "
     "and every expected result have arrived, so the time covers every event (upstream: until the job "
     "has processed every event). The marker isn't counted in Events.",
     "q0 results return over Drasi's gRPC reaction (adaptive batches up to 1,000, 10 ms flush, no "
@@ -48,6 +48,13 @@ QUERY_DEVIATIONS = {
            "DECIMAL(23, 3)."],
     "q3": ["q3 joins auctions and persons with Drasi's synthetic join `SELLER` "
            "(Auction.seller = Person.id), its equivalent of SQL `JOIN … ON`."],
+    "q4": ["q4 joins bids and auctions with Drasi's synthetic join `AUCTION` "
+           "(Bid.auction = Auction.id). Drasi delivers every change to a category's average as an "
+           "update; Flink also emits updates, but its mini-batch combines them."],
+    "q8": ["q8's 10-second tumbling windows are computed from `dateTime` "
+           "(`dateTime - dateTime % 10000`, the start Flink's TUMBLE assigns), and `stime` is epoch "
+           "milliseconds rather than TIMESTAMP(3). Drasi returns a row as soon as a person's window "
+           "has an auction; Flink returns it when the window closes."],
 }
 
 
@@ -68,7 +75,10 @@ def fmt(value, digits=3):
 
 def correctness(result):
     received = result["received_digest"]
+    # A live result set's count is wrapping; show a negative one as negative.
     got, want = received["count"], result["results"]
+    if got >= 2**63:
+        got -= 2**64
     if got < want:
         # The digest only means something once every result has arrived; the
         # Failure line says why the run stopped early.

@@ -13,8 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# One Nexmark V1-derived query (q0, q1, q2 or q3) against a fresh local
-# Drasi Server.
+# One Nexmark V1-derived query (q0, q1, q2, q3 or q8) against a fresh local
+# Drasi Server. q4 is blocked by a Drasi bug, and q5–q7 can't be expressed in
+# Drasi yet (see README.md).
 #
 #   DRASI_SERVER_BIN=/path/to/drasi-server NEXMARK_QUERY=q1 ./run.sh
 #
@@ -33,7 +34,10 @@
 #
 # Settings (environment):
 #   DRASI_SERVER_BIN      required; the plugins must be in $(dirname)/plugins
-#   NEXMARK_QUERY         q0 | q1 | q2 | q3 (q0)
+#   NEXMARK_QUERY         q0 | q1 | q2 | q3 | q8 (q0); q4 only with
+#                         NEXMARK_ALLOW_BLOCKED=1
+#   NEXMARK_ALLOW_BLOCKED 1 runs a query that is blocked by a known Drasi bug,
+#                         for example to check a Drasi build with the fix
 #   NEXMARK_EVENTS        events to send (100000)
 #   NEXMARK_STATE         persistent | memory (persistent). persistent keeps
 #                         Drasi's indexes in RocksDB, the closest equivalent of
@@ -41,7 +45,9 @@
 #   NEXMARK_SEED          generator seed (0)
 #   NEXMARK_GENERATORS    Nexmark generators (1; Flink V1 uses 8)
 #   NEXMARK_TIMEOUT_SECS  limit for each loader phase (600)
-#   NEXMARK_SETTLE_SECS   wait after completion for unexpected results (2)
+#   NEXMARK_SETTLE_SECS   time results still in flight get after the end
+#                         marker's result, and the wait after completion for
+#                         unexpected results (2)
 #   NEXMARK_LOADER_BIN    pre-built nexmark-loader (default: cargo build --release)
 #   DRASI_ADMIN_PORT      server admin/metrics port (8080)
 #   DRASI_SOURCE_PORT     gRPC source port (50051)
@@ -196,8 +202,15 @@ trap cleanup EXIT
 [[ -n "${DRASI_SERVER_BIN:-}" ]] || die "DRASI_SERVER_BIN is required"
 [[ -x "$DRASI_SERVER_BIN" ]] || die "DRASI_SERVER_BIN is not executable: $DRASI_SERVER_BIN"
 case "$NEXMARK_QUERY" in
-    q0|q1|q2|q3) ;;
-    *) die "NEXMARK_QUERY must be q0, q1, q2 or q3 (got '$NEXMARK_QUERY')" ;;
+    q0|q1|q2|q3|q8) ;;
+    q4)
+        # Drasi's outer aggregate never retracts a changed inner max(): q4's
+        # averages come out wrong, and avg eventually errors and halts the query
+        # (drasi-project/drasi-core#1045).
+        [[ "${NEXMARK_ALLOW_BLOCKED:-}" == 1 ]] \
+            || die "q4 is blocked by a Drasi bug (nested aggregation over max); see README.md. Set NEXMARK_ALLOW_BLOCKED=1 to run it anyway." ;;
+    q5|q6|q7) die "$NEXMARK_QUERY can't be expressed in Drasi yet; see README.md" ;;
+    *) die "NEXMARK_QUERY must be q0, q1, q2, q3 or q8 (got '$NEXMARK_QUERY')" ;;
 esac
 case "$NEXMARK_STATE" in
     persistent|memory) ;;

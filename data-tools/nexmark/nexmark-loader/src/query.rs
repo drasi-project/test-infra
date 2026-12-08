@@ -13,12 +13,13 @@
 // limitations under the License.
 
 //! The Nexmark V1 queries the loader can run, as upstream defines them
-//! (`nexmark-flink/src/main/resources/queries/q0.sql`–`q3.sql` at `6b3646c`):
-//! each query's result columns, its answer key (what it must return for a
-//! run's events), and the probe and end-marker events that make it return one
-//! recognisable row.
+//! (`nexmark-flink/src/main/resources/queries/q<N>.sql` at `6b3646c`): each
+//! query's result columns, its answer key (what it must return for a run's
+//! events), and the probe and end-marker events that make it return one
+//! recognisable row. q5–q7 aren't here: Drasi can't express them yet (see the
+//! benchmark README).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -38,6 +39,12 @@ pub enum Query {
     /// Local item suggestion: category-10 auctions joined with their sellers in
     /// OR, ID or CA.
     Q3,
+    /// Average price for a category: the average of each auction's winning
+    /// (highest in-time) bid, per category. Rows are updated as bids arrive.
+    Q4,
+    /// Monitor new users: people who created an auction in the 10-second
+    /// event-time window they joined in. Drasi adds each row once.
+    Q8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +64,8 @@ pub const AUCTION_SKIP: u64 = 123;
 pub const Q3_CATEGORY: u64 = 10;
 /// q3's seller states.
 pub const Q3_STATES: [&str; 3] = ["OR", "ID", "CA"];
+/// q8's tumbling event-time window.
+pub const Q8_WINDOW_MS: u64 = 10_000;
 
 /// Person and auction ids of q3's probe and end marker. Generated ids and
 /// sellers start at 1000, so these never join with a generated event.
@@ -80,9 +89,18 @@ const Q1_COLUMNS: [(&str, ColumnType); 5] = [
 const Q2_COLUMNS: [(&str, ColumnType); 2] = [("auction", Int), ("price", Int)];
 const Q3_COLUMNS: [(&str, ColumnType); 4] =
     [("name", Text), ("city", Text), ("state", Text), ("id", Int)];
+const Q4_COLUMNS: [(&str, ColumnType); 2] = [("id", Int), ("final", Int)];
+const Q8_COLUMNS: [(&str, ColumnType); 3] = [("id", Int), ("name", Text), ("stime", Int)];
 
 impl Query {
-    pub const ALL: [Query; 4] = [Query::Q0, Query::Q1, Query::Q2, Query::Q3];
+    pub const ALL: [Query; 6] = [
+        Query::Q0,
+        Query::Q1,
+        Query::Q2,
+        Query::Q3,
+        Query::Q4,
+        Query::Q8,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -90,7 +108,16 @@ impl Query {
             Query::Q1 => "q1",
             Query::Q2 => "q2",
             Query::Q3 => "q3",
+            Query::Q4 => "q4",
+            Query::Q8 => "q8",
         }
+    }
+
+    /// Whether the query's result rows are updated after they first appear
+    /// (q4's per-category averages), rather than only added. q8 groups too,
+    /// but returns no aggregate, so Drasi only ever adds its rows.
+    pub fn changes_results(self) -> bool {
+        matches!(self, Query::Q4)
     }
 
     /// Result columns in RETURN order, with the type each value must have.
@@ -100,6 +127,8 @@ impl Query {
             Query::Q1 => &Q1_COLUMNS,
             Query::Q2 => &Q2_COLUMNS,
             Query::Q3 => &Q3_COLUMNS,
+            Query::Q4 => &Q4_COLUMNS,
+            Query::Q8 => &Q8_COLUMNS,
         }
     }
 
@@ -117,51 +146,64 @@ impl Query {
     }
 
     fn marker(self, stage: &str, tag: &str, id: u64, date_time: u64) -> Marker {
-        let events = match self {
-            Query::Q3 => vec![
-                (
-                    format!("{stage}:person"),
-                    Event::Person(Person {
-                        id,
-                        name: tag.into(),
-                        email_address: String::new(),
-                        credit_card: String::new(),
-                        city: String::new(),
-                        state: Q3_STATES[0].into(),
-                        date_time,
-                        extra: String::new(),
-                    }),
-                ),
-                (
-                    format!("{stage}:auction"),
-                    Event::Auction(Auction {
-                        id,
-                        item_name: String::new(),
-                        description: String::new(),
-                        initial_bid: 0,
-                        reserve: 0,
-                        date_time,
-                        expires: date_time,
-                        seller: id,
-                        category: Q3_CATEGORY,
-                        extra: String::new(),
-                    }),
-                ),
-            ],
-            // Auction 0 passes q2's filter; generated auctions start at 1000.
-            // The price tells the probe (0) and the end marker (1) apart.
-            _ => vec![(
+        let person = |state: &str| {
+            (
+                format!("{stage}:person"),
+                Event::Person(Person {
+                    id,
+                    name: tag.into(),
+                    email_address: String::new(),
+                    credit_card: String::new(),
+                    city: String::new(),
+                    state: state.into(),
+                    date_time,
+                    extra: String::new(),
+                }),
+            )
+        };
+        // Its own id, seller and category (generated categories are 10–14), so
+        // it never joins or groups with a generated event.
+        let auction = |category: u64| {
+            (
+                format!("{stage}:auction"),
+                Event::Auction(Auction {
+                    id,
+                    item_name: String::new(),
+                    description: String::new(),
+                    initial_bid: 0,
+                    reserve: 0,
+                    date_time,
+                    expires: date_time,
+                    seller: id,
+                    category,
+                    extra: tag.into(),
+                }),
+            )
+        };
+        let bid = |auction: u64, price: u64| {
+            (
                 format!("{stage}:bid"),
                 Event::Bid(Bid {
-                    auction: 0,
+                    auction,
                     bidder: 0,
-                    price: id - 1,
+                    price,
                     channel: String::new(),
                     url: String::new(),
                     date_time,
                     extra: tag.into(),
                 }),
-            )],
+            )
+        };
+        let events = match self {
+            Query::Q3 => vec![person(Q3_STATES[0]), auction(Q3_CATEGORY)],
+            // An auction in category `id` and an in-time bid on it. The price
+            // must not be 0: Drasi doesn't emit a new second-stage aggregate
+            // group whose first value equals its default (0).
+            Query::Q4 => vec![auction(id), bid(id, id)],
+            Query::Q8 => vec![person(""), auction(id)],
+            // Auction 0 passes q2's filter; generated auctions start at 1000.
+            // The price tells the probe (0) and the end marker (1) apart.
+            Query::Q0 | Query::Q1 | Query::Q2 => vec![bid(0, id - 1)],
         };
         let events: Vec<(String, GeneratedEvent)> = events
             .into_iter()
@@ -197,7 +239,7 @@ impl FromStr for Query {
         Query::ALL
             .into_iter()
             .find(|q| q.name() == s)
-            .ok_or_else(|| format!("unknown query {s:?} (expected q0, q1, q2 or q3)"))
+            .ok_or_else(|| format!("unknown query {s:?} (expected q0, q1, q2, q3, q4 or q8)"))
     }
 }
 
@@ -217,8 +259,9 @@ pub struct Answer {
 }
 
 /// Builds a query's answer from the events, which may arrive in chunks in any
-/// order: `merge` the chunks, then `finish`. q3's join runs in `finish`, over
-/// the whole stream, so a person arriving after its auction still counts.
+/// order: `merge` the chunks, then `finish`. Joins and aggregates run in
+/// `finish`, over the whole stream, so their result is the final one whatever
+/// order the two sides arrived in.
 pub struct AnswerKey {
     query: Query,
     keep_rows: bool,
@@ -227,6 +270,14 @@ pub struct AnswerKey {
     persons: HashMap<u64, (String, String, String)>,
     /// q3: (id, seller) of category-10 auctions.
     auctions: Vec<(u64, u64)>,
+    /// q4: every auction, by id → (category, dateTime, expires).
+    q4_auctions: HashMap<u64, (u64, u64, u64)>,
+    /// q4: every bid as (auction, price, dateTime).
+    q4_bids: Vec<(u64, u64, u64)>,
+    /// q8: every person, by id → (name, window start).
+    q8_persons: HashMap<u64, (String, u64)>,
+    /// q8: (seller, window start) of every auction.
+    q8_sellers: HashSet<(u64, u64)>,
 }
 
 impl AnswerKey {
@@ -237,6 +288,10 @@ impl AnswerKey {
             answer: Answer::default(),
             persons: HashMap::new(),
             auctions: Vec::new(),
+            q4_auctions: HashMap::new(),
+            q4_bids: Vec::new(),
+            q8_persons: HashMap::new(),
+            q8_sellers: HashSet::new(),
         }
     }
 
@@ -267,6 +322,18 @@ impl AnswerKey {
             (Query::Q3, Event::Auction(a)) if a.category == Q3_CATEGORY => {
                 self.auctions.push((a.id, a.seller));
             }
+            (Query::Q4, Event::Auction(a)) => {
+                self.q4_auctions
+                    .insert(a.id, (a.category, a.date_time, a.expires));
+            }
+            (Query::Q4, Event::Bid(b)) => self.q4_bids.push((b.auction, b.price, b.date_time)),
+            (Query::Q8, Event::Person(p)) => {
+                self.q8_persons
+                    .insert(p.id, (p.name.clone(), window_start(p.date_time)));
+            }
+            (Query::Q8, Event::Auction(a)) => {
+                self.q8_sellers.insert((a.seller, window_start(a.date_time)));
+            }
             _ => {}
         }
     }
@@ -276,22 +343,64 @@ impl AnswerKey {
         self.answer.rows.extend(other.answer.rows);
         self.persons.extend(other.persons);
         self.auctions.extend(other.auctions);
+        self.q4_auctions.extend(other.q4_auctions);
+        self.q4_bids.extend(other.q4_bids);
+        self.q8_persons.extend(other.q8_persons);
+        self.q8_sellers.extend(other.q8_sellers);
     }
 
     pub fn finish(mut self) -> Answer {
-        if self.query == Query::Q3 {
-            let mut auctions = std::mem::take(&mut self.auctions);
-            auctions.sort_unstable();
-            for (id, seller) in auctions {
-                if let Some((name, city, state)) = self.persons.get(&seller).cloned() {
-                    self.push(Row(vec![
-                        Cell::Text(name),
-                        Cell::Text(city),
-                        Cell::Text(state),
-                        int(id),
-                    ]));
+        match self.query {
+            Query::Q3 => {
+                let mut auctions = std::mem::take(&mut self.auctions);
+                auctions.sort_unstable();
+                for (id, seller) in auctions {
+                    if let Some((name, city, state)) = self.persons.get(&seller).cloned() {
+                        self.push(Row(vec![
+                            Cell::Text(name),
+                            Cell::Text(city),
+                            Cell::Text(state),
+                            int(id),
+                        ]));
+                    }
                 }
             }
+            Query::Q4 => {
+                // Inner query: each auction's highest bid made between its
+                // dateTime and expires, inclusive.
+                let mut winning: HashMap<u64, (u64, u64)> = HashMap::new();
+                for &(auction, price, date_time) in &self.q4_bids {
+                    if let Some(&(category, start, expires)) = self.q4_auctions.get(&auction) {
+                        if (start..=expires).contains(&date_time) {
+                            let best = winning.entry(auction).or_insert((category, price));
+                            best.1 = best.1.max(price);
+                        }
+                    }
+                }
+                // Outer query: AVG per category. Flink's AVG of a BIGINT is a
+                // BIGINT (integer division); every value is positive.
+                let mut categories: HashMap<u64, (u64, u64)> = HashMap::new();
+                for (category, price) in winning.into_values() {
+                    let total = categories.entry(category).or_default();
+                    total.0 += price;
+                    total.1 += 1;
+                }
+                let mut categories: Vec<_> = categories.into_iter().collect();
+                categories.sort_unstable();
+                for (category, (sum, count)) in categories {
+                    self.push(Row(vec![int(category), int(sum / count)]));
+                }
+            }
+            Query::Q8 => {
+                let mut persons: Vec<_> = std::mem::take(&mut self.q8_persons).into_iter().collect();
+                persons.sort_unstable_by_key(|(id, _)| *id);
+                for (id, (name, start)) in persons {
+                    if self.q8_sellers.contains(&(id, start)) {
+                        self.push(Row(vec![int(id), Cell::Text(name), int(start)]));
+                    }
+                }
+            }
+            Query::Q0 | Query::Q1 | Query::Q2 => {}
         }
         self.answer
     }
@@ -307,6 +416,12 @@ impl AnswerKey {
 // Nexmark values are below 2^53, so they fit an i64 and a double exactly.
 fn int(n: u64) -> Cell {
     Cell::Int(n as i64)
+}
+
+/// Start of the q8 window holding an event time: Flink's TUMBLE window start,
+/// `timestamp - timestamp % size`.
+pub fn window_start(date_time_ms: u64) -> u64 {
+    date_time_ms - date_time_ms % Q8_WINDOW_MS
 }
 
 #[cfg(test)]
@@ -345,6 +460,16 @@ mod tests {
     }
 
     fn auction(id: u64, seller: u64, category: u64) -> GeneratedEvent {
+        timed_auction(id, seller, category, 7, 9)
+    }
+
+    fn timed_auction(
+        id: u64,
+        seller: u64,
+        category: u64,
+        date_time: u64,
+        expires: u64,
+    ) -> GeneratedEvent {
         GeneratedEvent {
             event_id: 2,
             event: Event::Auction(Auction {
@@ -353,13 +478,29 @@ mod tests {
                 description: "d".into(),
                 initial_bid: 1,
                 reserve: 2,
-                date_time: 7,
-                expires: 9,
+                date_time,
+                expires,
                 seller,
                 category,
                 extra: String::new(),
             }),
         }
+    }
+
+    fn timed_bid(auction: u64, price: u64, date_time: u64) -> GeneratedEvent {
+        let mut event = bid(auction, price);
+        if let Event::Bid(b) = &mut event.event {
+            b.date_time = date_time;
+        }
+        event
+    }
+
+    fn timed_person(id: u64, date_time: u64) -> GeneratedEvent {
+        let mut event = person(id, "WA");
+        if let Event::Person(p) = &mut event.event {
+            p.date_time = date_time;
+        }
+        event
     }
 
     fn answer(query: Query, events: &[GeneratedEvent]) -> Vec<Row> {
@@ -380,7 +521,9 @@ mod tests {
             assert_eq!(q.name().parse::<Query>(), Ok(q));
             assert_eq!(q.to_string(), q.name());
         }
-        assert!("q4".parse::<Query>().is_err());
+        for unsupported in ["q5", "q6", "q7", "q9"] {
+            assert!(unsupported.parse::<Query>().is_err(), "{unsupported}");
+        }
         assert!("Q1".parse::<Query>().is_err());
     }
 
@@ -444,6 +587,56 @@ mod tests {
     }
 
     #[test]
+    fn q4_averages_each_auctions_highest_in_time_bid_per_category() {
+        let events = [
+            timed_bid(2000, 900, 15), // before its auction arrives: counts
+            timed_auction(2000, 1000, 10, 10, 20),
+            timed_bid(2000, 300, 10), // at dateTime: counts
+            timed_bid(2000, 5000, 21), // after expires: ignored
+            timed_auction(2001, 1000, 10, 10, 20),
+            timed_bid(2001, 200, 20), // at expires: counts
+            timed_auction(2002, 1000, 11, 10, 20),
+            timed_bid(2002, 7, 12),
+            timed_auction(2003, 1000, 12, 10, 20), // no bids: no row
+            timed_bid(9999, 50, 12),               // unknown auction: ignored
+        ];
+        assert_eq!(
+            answer(Query::Q4, &events),
+            vec![
+                // (900 + 200) / 2 = 550; integer division like Flink's AVG.
+                Row(vec![Cell::Int(10), Cell::Int(550)]),
+                Row(vec![Cell::Int(11), Cell::Int(7)]),
+            ]
+        );
+        let odd = [
+            timed_auction(1, 1000, 10, 0, 9),
+            timed_bid(1, 2, 1),
+            timed_auction(2, 1000, 10, 0, 9),
+            timed_bid(2, 5, 1),
+        ];
+        assert_eq!(answer(Query::Q4, &odd)[0].0[1], Cell::Int(3), "7 / 2 rounds down");
+    }
+
+    #[test]
+    fn q8_returns_each_person_once_per_window_with_an_auction_in_it() {
+        let w = Q8_WINDOW_MS;
+        let events = [
+            timed_auction(2000, 1001, 10, w + 5, w + 6), // before the person: counts
+            timed_person(1001, w + 1),
+            timed_auction(2001, 1001, 11, w + 9, w + 10), // second auction: same row
+            timed_person(1002, w + 1),
+            timed_auction(2002, 1002, 10, 2 * w, 2 * w + 1), // next window: no row
+            timed_person(1003, 3 * w - 1),
+        ];
+        assert_eq!(
+            answer(Query::Q8, &events),
+            vec![Row(vec![Cell::Int(1001), text("p1001"), Cell::Int(w as i64)])]
+        );
+        assert_eq!(window_start(1_436_918_409_999), 1_436_918_400_000);
+        assert_eq!(window_start(1_436_918_410_000), 1_436_918_410_000);
+    }
+
+    #[test]
     fn chunks_merge_to_the_same_answer() {
         let events = [
             person(1001, "OR"),
@@ -451,6 +644,8 @@ mod tests {
             bid(1230, 1),
             auction(2001, 1001, 10),
             bid(1000, 2),
+            bid(2000, 8),
+            bid(2001, 9),
         ];
         for q in Query::ALL {
             let whole = {
@@ -473,7 +668,8 @@ mod tests {
             let probe = q.probe();
             let end = q.end_marker(1_436_918_400_123);
             assert_ne!(probe.row, end.row, "{q}");
-            assert_eq!(probe.changes.len(), if q == Query::Q3 { 2 } else { 1 });
+            let two = matches!(q, Query::Q3 | Query::Q4 | Query::Q8);
+            assert_eq!(probe.changes.len(), if two { 2 } else { 1 });
             assert_eq!(end.changes.len(), probe.changes.len());
             assert_eq!(probe.row.0.len(), q.columns().len());
         }
@@ -486,6 +682,16 @@ mod tests {
             Row(vec![text(END_TAG), text(""), text("OR"), Cell::Int(2)])
         );
         assert_eq!(Query::Q0.probe().row.0[4], text(PROBE_TAG));
+        assert_eq!(
+            Query::Q4.end_marker(5).row,
+            Row(vec![Cell::Int(2), Cell::Int(2)])
+        );
+        // Drasi drops a new q4 group whose first average is 0.
+        assert_ne!(Query::Q4.probe().row.0[1], Cell::Int(0));
+        assert_eq!(
+            Query::Q8.end_marker(Q8_WINDOW_MS + 3).row,
+            Row(vec![Cell::Int(2), text(END_TAG), Cell::Int(Q8_WINDOW_MS as i64)])
+        );
     }
 
     #[test]

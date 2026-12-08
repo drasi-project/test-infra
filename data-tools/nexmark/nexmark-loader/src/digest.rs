@@ -14,7 +14,8 @@
 
 //! Result rows and their order-independent fingerprint: the count plus the
 //! wrapping sum of each row's 64-bit hash. It catches missing, extra and
-//! altered rows at any size in constant memory.
+//! altered rows at any size in constant memory. Rows can also be removed, so
+//! the digest can follow a result set that is updated in any order.
 
 use nexmark_generator::rng::mix64;
 use serde::Serialize;
@@ -67,12 +68,19 @@ pub struct Digest {
 
 impl Digest {
     pub fn add(&mut self, hash: u64) {
-        self.count += 1;
+        self.count = self.count.wrapping_add(1);
         self.sum = self.sum.wrapping_add(hash);
     }
 
+    /// Takes a row out again. Wrapping, so a removal delivered before its add
+    /// still nets out.
+    pub fn remove(&mut self, hash: u64) {
+        self.count = self.count.wrapping_sub(1);
+        self.sum = self.sum.wrapping_sub(hash);
+    }
+
     pub fn merge(&mut self, other: Digest) {
-        self.count += other.count;
+        self.count = self.count.wrapping_add(other.count);
         self.sum = self.sum.wrapping_add(other.sum);
     }
 }
@@ -159,6 +167,18 @@ mod tests {
         let mut duplicated = rows.clone();
         duplicated.push(rows[0].clone());
         assert_ne!(digest_of(&rows), digest_of(&duplicated));
+    }
+
+    #[test]
+    fn removals_net_out_in_any_order() {
+        let (a, b, c) = (row(1000, 1, "a"), row(1001, 2, "b"), row(1002, 3, "c"));
+        let mut d = Digest::default();
+        // b's removal arrives before its add.
+        d.add(a.hash());
+        d.remove(b.hash());
+        d.add(c.hash());
+        d.add(b.hash());
+        assert_eq!(d, digest_of(&[a, c]));
     }
 
     #[test]

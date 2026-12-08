@@ -65,6 +65,12 @@ class PerQuery(unittest.TestCase):
         self.assertTrue(summary(result(920, passed=True, query="q2")).startswith(
             "# Nexmark V1-derived q2: PASS (state: memory)"))
 
+    def test_q4_and_q8_list_their_deviations(self):
+        q4 = summary(result(5, passed=True, query="q4"))
+        self.assertIn("`AUCTION`", q4)
+        self.assertNotIn("TUMBLE", q4)
+        self.assertIn("when the window closes", summary(result(5, passed=True, query="q8")))
+
     def test_only_that_querys_deviations_are_listed(self):
         q1 = summary(result(920, passed=True, query="q1"))
         self.assertIn("DECIMAL(23, 3)", q1)

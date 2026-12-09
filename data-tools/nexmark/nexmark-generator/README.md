@@ -139,19 +139,28 @@ regenerating both fixtures and bumping the crate's minor version.
 
 ## Comparison with the official Java generator
 
-The upstream generator files at `6b3646c` were compiled with:
-- the one Flink import replaced;
-- small stand-ins for `NexmarkConfiguration` and `NexmarkUtils`;
-- a `main` that prints the same JSON format.
+```bash
+crosscheck/run.sh [EVENTS [GENERATORS...]]   # default: 1000000 1 8
+```
 
-Both sides then generated 1M events with the V1 settings and the same base
-time.
+Needs a JDK, `python3`, `curl` and `cargo`. The script:
+1. downloads upstream's generator sources at `6b3646c`;
+2. makes the only three edits needed to compile them without Flink: it drops
+   the Flink Jackson annotations and JSON `toString` in `NexmarkConfiguration`,
+   replaces Flink's `checkNotNull` with the JDK's `requireNonNull`, and drops
+   `@Nullable` in `Event`;
+3. compiles them with `crosscheck/java/` (a `main` that prints the same JSON
+   format, and a stand-in for upstream's Flink-dependent `NexmarkUtils`);
+4. generates the same events with both generators (V1 settings, same base
+   time) and runs `crosscheck/compare.py`. It exits non-zero on any structural
+   mismatch.
 
+Results (1M events):
 - **Exact match** for event type, event ID, person and auction IDs and
   `dateTime` on every line: 0 mismatches with 1 generator, and 0 with 8.
   These are deterministic upstream.
-- **Within about 1%** for value statistics. Upstream's values are unseeded, so
-  they can only match statistically.
+- **Within about 2%** for value statistics. Upstream's values are unseeded, so
+  they can only match statistically, and each Java run differs a little.
 
 1 generator (the 8-generator run looks the same, with `expires - dateTime` of
 1..4 ms on both sides):

@@ -90,13 +90,45 @@ empty data folder (a cold start) and writes to a new
    end marker's result has arrived and the result set is the expected one.
 5. Stop the server and write `summary.md`.
 
+### Running a suite
+
+`run_suite.sh` runs several queries, state modes and repeats with `run.sh`,
+then writes one combined table:
+
+```bash
+DRASI_SERVER_BIN=/path/to/drasi-server/target/release/drasi-server \
+NEXMARK_STATES=memory NEXMARK_REPEATS=3 ./run_suite.sh
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `NEXMARK_QUERIES` | `q0 q1 q2 q3 q8` | Queries to run |
+| `NEXMARK_STATES` | `$NEXMARK_STATE`, else `persistent` | State modes to run, for example `memory persistent` |
+| `NEXMARK_REPEATS` | 3 | Runs of each query and state mode |
+| `SUITE_DIR` | `artifacts/suite-<timestamp>` | Results folder; one subfolder per run, named `<query>-<state>-<repeat>` |
+
+Every `run.sh` setting (`NEXMARK_EVENTS`, `NEXMARK_TIMEOUT_SECS`, ports, ...)
+applies to every run.
+- **Order:** each repeat runs every query and state once before the next
+  repeat starts, so a slow drift in the machine affects every query alike.
+- **Failures:** a failed run doesn't stop the suite, but the script exits
+  non-zero.
+- **Report:** `suite_report.py SUITE_DIR` (run automatically) writes
+  `SUITE_DIR/suite.md`. Per query and state mode it shows:
+  - the median throughput over the passed runs, with the minimum, maximum and
+    spread;
+  - Drasi's median cores, throughput per core and highest peak RSS;
+  - Flink V1's published throughput per core next to Drasi's.
+
+  Failed runs are listed with their reason.
+
 ## Results
 
 Each run writes `artifacts/<timestamp>/`:
 
 | Path | Contents |
 |---|---|
-| `summary.md` | Verdict, headline table, details and the methodology deviations |
+| `summary.md` | Verdict, headline table, details, where the time went, and the methodology deviations |
 | `nexmark_v1_result.json` | The loader's full report: timings, delivery, correctness, loader self-check |
 | `performance_metrics/nexmark-<query>.json` | The timed window the server metrics are summarized over |
 | `server_metrics/summary.json` | Drasi's CPU, memory, queue depths and per-operation timings over that window |
@@ -119,15 +151,26 @@ The headline table in `summary.md`:
 The timed window covers only the run itself. It excludes pre-generation,
 server start-up, component start-up and the warm-up probe.
 
-### Checking that Drasi was the bottleneck
+### Where the time went, and checking that Drasi was the bottleneck
 
-A result measures Drasi only if both of these hold:
-- `summary.md` has no warning that the loader may have been the bottleneck
-  (the loader used more than 80% of a core in the window);
-- in `server_metrics/summary.json`, under `gauges.drasi_queue_depth`, the
-  queue whose `queue_edges` end in `-> <query>` has an `avg` close to its
-  `peak`. A full input queue means events were waiting on Drasi, not on the
-  loader.
+For a run that passed, `summary.md` has a **Where the time went** section, from
+Drasi's metrics over the timed window:
+- **Time per event**, broken into the query's processing (`transform`, with
+  the query engine's share) and confirming delivery (`confirm_outputs`). The
+  query handles one event at a time, so the stages add up to roughly the time
+  per event.
+- **A bottleneck verdict.** "Drasi" means both:
+  - the query's input queue averaged at least 80% of its peak depth, so events
+    were waiting on Drasi;
+  - the loader used less than 80% of a core.
+
+  Otherwise the verdict is "not established", and the result may not measure
+  Drasi's limit. A short `persistent` run whose queue was still filling gets
+  this verdict too.
+
+The figures come from `server_metrics/summary.json`: the query's
+`drasi_component_operation_duration` and `drasi_query_engine_duration`, and
+the `drasi_queue_depth` entry whose `queue_edges` end in `-> <query>`.
 
 ## Queries
 
@@ -483,6 +526,28 @@ durability to make persistent runs faster: that would break the methodology
 rules below. To finish a persistent run on a Mac anyway, raise
 `NEXMARK_TIMEOUT_SECS` well above the default.
 
+### Persistent runs must be long enough
+
+In `persistent` mode, a run has two phases with different speeds:
+1. **While the loader is sending:** the source writes each event to its
+   write-ahead log while the query writes its own index. The two compete for
+   the disk. The source accepts events faster than the query processes them,
+   so up to about 10,000 events (the query's input queue) pile up.
+2. **After the last event is accepted (`drain_s` in `summary.md`):** the query
+   works through that backlog alone, much faster.
+
+A short run therefore reports a higher throughput than the steady state. For
+example, a 20,000-event q0 run on a Mac:
+- processed 135 events/s while the source was writing and 705 events/s while
+  draining;
+- handled 44% of its events in the drain;
+- reported 211 events/s overall.
+
+**Use enough events that the drain is a small share of the run:** at least
+200,000 events keeps the backlog under about 5%, and check that `drain_s` is
+small compared with the total time. `memory` mode doesn't have this effect,
+because there is no disk to compete for.
+
 ## Methodology
 
 The benchmark follows upstream Nexmark V1 (`nexmark/nexmark` at
@@ -529,6 +594,9 @@ throughput artificially, so the reaction uses the settings above.
 | `run.sh` | Runs one query's benchmark (`NEXMARK_QUERY`) |
 | `write_summary.py` | Writes `summary.md` from the loader's report and the server metrics |
 | `test_write_summary.py` | Tests for `write_summary.py` (`python3 -m unittest test_write_summary`) |
+| `run_suite.sh` | Runs several queries, state modes and repeats, then writes `suite.md` |
+| `suite_report.py` | Writes a suite's combined table (`suite.md`) |
+| `test_suite_report.py` | Tests for `suite_report.py` (`python3 -m unittest test_suite_report`) |
 | `base/drasi_server.persistent.yaml`, `base/drasi_server.memory.yaml` | Drasi Server configs for each state mode |
 | `components/source.json` | The gRPC source |
 | `components/q0.json` … `q4.json`, `q8.json` | The queries |

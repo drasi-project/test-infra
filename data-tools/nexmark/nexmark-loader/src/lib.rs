@@ -13,8 +13,9 @@
 // limitations under the License.
 
 //! Feeds Nexmark events into Drasi Server over gRPC, receives one query's
-//! results (q0–q3) from Drasi's gRPC reaction, and times the run. Everything expensive happens
-//! before the clock starts, so the measured time is Drasi's.
+//! results (q0–q4, q8) from Drasi's gRPC reaction, and times the run.
+//! Everything expensive happens before the clock starts, so the measured time
+//! is Drasi's.
 
 pub mod codec;
 pub mod digest;

@@ -30,11 +30,14 @@ DEVIATIONS = [
     "Events are generated before the clock by nexmark-loader (upstream generates inside the engine, "
     "and its CPU counts in Cores).",
     "Events enter Drasi through its gRPC source (upstream reads them in-process).",
+    "A warm-up probe (one event; two for q3, q4 and q8) is sent and answered before the clock "
+    "starts, so connection setup and Drasi's first-event costs are outside the timed window "
+    "(upstream times from the start of the job). The probe isn't counted.",
     "The query is the Cypher equivalent of upstream's SQL.",
     "An end marker (one event; two for q3, q4 and q8) follows the last event. The clock stops when its result "
     "and every expected result have arrived, so the time covers every event (upstream: until the job "
     "has processed every event). The marker isn't counted in Events.",
-    "q0 results return over Drasi's gRPC reaction (adaptive batches up to 1,000, 10 ms flush, no "
+    "Results return over Drasi's gRPC reaction (adaptive batches up to 1,000, 10 ms flush, no "
     "duplicate payload); upstream discards them with the `blackhole` connector.",
     "State: `persistent` = Drasi's RocksDB indexes plus the source write-ahead log (upstream: RocksDB "
     "state backend with 3-minute checkpoints); `memory` = lighter than upstream.",
@@ -56,6 +59,12 @@ QUERY_DEVIATIONS = {
            "milliseconds rather than TIMESTAMP(3). Drasi returns a row as soon as a person's window "
            "has an auction; Flink returns it when the window closes."],
 }
+
+
+# A full input queue means events were waiting on Drasi; a loader using most of
+# a core may have limited them (the loader's own bottleneck rule).
+QUEUE_FULL_SHARE = 0.8
+LOADER_BUSY_SHARE = 0.8
 
 
 def read(path):
@@ -87,6 +96,75 @@ def correctness(result):
     return f"{fmt(got)} of {fmt(want)} results; digest {verdict}."
 
 
+def query_mean(metrics, histogram, query, operation=None):
+    """Mean seconds of one of the query's own operations over the window."""
+    for entry in (metrics.get("histograms") or {}).get(histogram, []):
+        labels, names = entry.get("labels") or {}, entry.get("names") or {}
+        if labels.get("component_kind") != "query" or names.get("component_name") != query:
+            continue
+        if operation and (labels.get("operation") != operation
+                          or labels.get("outcome", "success") != "success"):
+            continue
+        if entry.get("mean"):
+            return entry["mean"]
+    return None
+
+
+def input_queue(metrics, query):
+    """The query's input queue: the one whose edges end at the query."""
+    for entry in (metrics.get("gauges") or {}).get("drasi_queue_depth", []):
+        edges = (entry.get("names") or {}).get("queue_edges") or []
+        if any(edge.endswith(f"-> {query}") for edge in edges):
+            return entry
+    return None
+
+
+def diagnosis(result, metrics):
+    """Where a completed run's time went, per event, and what limited it."""
+    throughput = result.get("throughput_eps")
+    if not result["passed"] or not throughput or not metrics.get("histograms"):
+        return []
+    query = result["query"]
+    us = lambda seconds: f"{seconds * 1e6:,.1f}"  # noqa: E731
+    stages = [
+        ("Query processing (`transform`)", query_mean(metrics, "drasi_component_operation_duration",
+                                                      query, "transform")),
+        ("… of which the query engine", query_mean(metrics, "drasi_query_engine_duration", query)),
+        ("Confirming delivery (`confirm_outputs`)",
+         query_mean(metrics, "drasi_component_operation_duration", query, "confirm_outputs")),
+    ]
+    lines = [
+        "## Where the time went",
+        "",
+        "Per event, from Drasi's metrics over the timed window. The query handles one event at a "
+        "time, so its stages add up to roughly the time per event.",
+        "",
+        "| Stage | µs per event |",
+        "|---|---:|",
+        f"| Time per event (1 / throughput) | {us(1 / throughput)} |",
+    ]
+    lines += [f"| {name} | {us(mean)} |" for name, mean in stages if mean]
+    lines.append("")
+
+    queue = input_queue(metrics, query)
+    cpu, elapsed = result["loader"].get("cpu_s_in_window"), result["timings"].get("elapsed_s")
+    loader_share = cpu / elapsed if cpu is not None and elapsed else None
+    queue_full = bool(queue and queue.get("peak") and queue["avg"] >= QUEUE_FULL_SHARE * queue["peak"])
+    loader_idle = loader_share is not None and loader_share < LOADER_BUSY_SHARE
+    queue_text = (f"the query's input queue averaged {queue['avg']:,.0f} of its peak "
+                  f"{queue['peak']:,.0f}" if queue else "there are no input-queue metrics")
+    loader_text = (f"the loader used {loader_share:.0%} of a core" if loader_share is not None
+                   else "the loader's CPU wasn't measured")
+    if queue_full and loader_idle:
+        lines.append(f"**Bottleneck:** Drasi. {queue_text[0].upper()}{queue_text[1:]}, so events were "
+                     f"waiting on Drasi, and {loader_text}.")
+    else:
+        lines.append(f"**Bottleneck:** not established: {queue_text}, and {loader_text}. The result "
+                     "may not measure Drasi's limit.")
+    lines.append("")
+    return lines
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts", required=True)
@@ -97,7 +175,7 @@ def main():
 
     result = read(root / "nexmark_v1_result.json")
     if result is None:
-        (root / "summary.md").write_text("# Nexmark q0\n\nNo result: the loader did not write one.\n")
+        (root / "summary.md").write_text("# Nexmark run\n\nNo result: the loader did not write one.\n")
         return
     metrics = read(root / "server_metrics" / "summary.json") or {}
     process = metrics.get("process") or {}
@@ -159,6 +237,9 @@ def main():
         + (f", {args.server}" if args.server else "") + ".",
         "- **Drasi configuration:** `drasi_config/` holds the exact server config and components.",
         "",
+    ]
+    lines += diagnosis(result, metrics)
+    lines += [
         "## Methodology",
         "",
         "Nexmark V1-derived; not an official Nexmark result. Deviations from upstream V1:",

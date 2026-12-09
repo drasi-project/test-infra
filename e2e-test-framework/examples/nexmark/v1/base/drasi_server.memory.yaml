@@ -5,7 +5,7 @@
 # runs Flink with the RocksDB state backend, so results from this mode are
 # always labelled and are never the headline.
 #
-# The instance starts empty; run_q0.sh applies the source, q0 and the reaction
+# The instance starts empty; run.sh applies the source, the query and the reaction
 # through the instance API.
 
 apiVersion: drasi.io/v1

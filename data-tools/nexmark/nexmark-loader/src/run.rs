@@ -134,8 +134,7 @@ where
     let prepare_started = Instant::now();
     let generator_config = config.generator.clone();
     let query = config.query;
-    let prepared =
-        tokio::task::spawn_blocking(move || prepare(&generator_config, query)).await??;
+    let prepared = tokio::task::spawn_blocking(move || prepare(&generator_config, query)).await??;
     let prepare_s = prepare_started.elapsed().as_secs_f64();
 
     let tracker = Arc::new(Tracker::new(&config.query_id, prepared.expected.clone()));
@@ -271,12 +270,16 @@ async fn measure(
         .flatten()
         .fold(ingest.finished_at, Instant::max);
     let t_start_ns = report.timings.t_start_ns.unwrap_or(0);
+    // Every reported time is t_start plus a monotonic offset, so they stay
+    // ordered even if the wall clock is adjusted during the run.
+    let epoch_ns =
+        |at: Instant| t_start_ns + at.saturating_duration_since(started).as_nanos() as u64;
     let elapsed = ended.duration_since(started).as_secs_f64();
     let events = prepared.events;
     let timings = &mut report.timings;
-    timings.t_last_result_ns = snapshot.completed_at_ns;
-    timings.t_marker_ns = snapshot.marker_at_ns;
-    timings.t_end_ns = Some(t_start_ns + ended.duration_since(started).as_nanos() as u64);
+    timings.t_last_result_ns = snapshot.completed_at.map(epoch_ns);
+    timings.t_marker_ns = snapshot.marker_at.map(epoch_ns);
+    timings.t_end_ns = Some(epoch_ns(ended));
     timings.elapsed_s = Some(elapsed);
     timings.ingest_s = Some(ingest.finished_at.duration_since(started).as_secs_f64());
     timings.drain_s = Some(ended.duration_since(ingest.finished_at).as_secs_f64());

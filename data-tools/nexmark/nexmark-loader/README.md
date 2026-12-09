@@ -111,6 +111,43 @@ SQL (`nexmark-flink/src/main/resources/queries/q<N>.sql` at `6b3646c`):
 Joins and aggregates are computed over the whole stream, so the key is the
 final result set whatever order the two sides of a join arrive in.
 
+### Checked against upstream's SQL
+
+```bash
+pip install duckdb
+python3 scripts/crosscheck_duckdb.py [--events N] [--generators 1 8] [--queries q0 q1 ...] [--show-sql]
+```
+
+The script runs upstream's own SQL in DuckDB over the same events and
+compares the result with `nexmark-loader expected`, as multisets (duplicate
+rows count). It:
+- loads the generator's events as one table and splits it with upstream's
+  `ddl_views.sql`;
+- runs each query's `SELECT` from upstream's `q<N>.sql`, downloaded at
+  `6b3646c`. The only dialect changes are double quotes for Flink's backticks
+  and, for q8, `TUMBLE` written as the window start Flink assigns
+  (`dateTime - dateTime % 10000`). `--show-sql` prints the SQL run;
+- compares two value conventions rather than rewriting the SQL:
+  - **q1:** the loader's float price, rounded to 3 places, must equal
+    upstream's `DECIMAL(23, 3)`, and must be exactly the float Drasi computes
+    (`0.908 * price` in 64-bit floating point);
+  - **q4:** DuckDB's `AVG` is a double; Flink's `AVG` of a `BIGINT` rounds
+    down, so DuckDB's result is rounded down before comparing.
+
+Results (1,000,000 events, seed 0, DuckDB 2.0.1): every query matches, with 1
+and with 8 generators.
+
+| Query | Rows |
+|---|---:|
+| q0, q1 | 920,000 |
+| q2 | 6,832, of which 45 repeat another row |
+| q3 | 6,465 |
+| q4 | 5 |
+| q8 | 10,538 |
+
+The check catches a wrong key: with q4's "between `dateTime` and `expires`"
+made exclusive at the end, it reports 5 missing and 5 extra rows.
+
 Each row is hashed with a fixed 64-bit hash over its typed values (integer,
 float bit pattern or string, each with a type tag). The digest is the row count
 plus the wrapping sum of the hashes, so it doesn't depend on order, catches

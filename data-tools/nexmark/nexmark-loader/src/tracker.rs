@@ -67,10 +67,8 @@ pub struct Snapshot {
     /// When the result set last became the expected one: the expected number
     /// of rows (rows only added) or the answer key (rows that change).
     pub completed_at: Option<Instant>,
-    pub completed_at_ns: Option<u64>,
     /// When the end marker's row arrived.
     pub marker_at: Option<Instant>,
-    pub marker_at_ns: Option<u64>,
     pub failure: Option<String>,
     pub calls: u64,
     pub items_min: u64,
@@ -199,7 +197,11 @@ impl Tracker {
         let matched_before = state.snapshot.received == self.expected.digest;
         for item in &result.results {
             let row = |side: &Option<Struct>, name: &str| -> Result<Row, String> {
-                parse_row(q, side.as_ref().ok_or(format!("an item has no `{name}` row"))?)
+                parse_row(
+                    q,
+                    side.as_ref()
+                        .ok_or(format!("an item has no `{name}` row"))?,
+                )
             };
             let kind = QueryResultItemType::try_from(item.item_type);
             match kind {
@@ -230,7 +232,6 @@ impl Tracker {
         let snapshot = &mut state.snapshot;
         if changing && !matched_before && snapshot.received == self.expected.digest {
             snapshot.completed_at = Some(Instant::now());
-            snapshot.completed_at_ns = Some(now_ns());
         }
         let items = result.results.len() as u64;
         if state.timed {
@@ -266,7 +267,6 @@ impl Tracker {
                 return Err("the end marker's result arrived more than once".into());
             }
             snapshot.marker_at = Some(Instant::now());
-            snapshot.marker_at_ns = Some(now_ns());
             return Ok(());
         }
         snapshot.received.add(row.hash());
@@ -279,14 +279,19 @@ impl Tracker {
             }
             if snapshot.received.count == self.expected.results {
                 snapshot.completed_at = Some(Instant::now());
-                snapshot.completed_at_ns = Some(now_ns());
             }
         }
         Ok(())
     }
 
     /// Rows that change: sets the row of the group `signature`.
-    fn set_row(&self, state: &mut State, signature: u64, sequence: u64, row: Row) -> Result<(), String> {
+    fn set_row(
+        &self,
+        state: &mut State,
+        signature: u64,
+        sequence: u64,
+        row: Row,
+    ) -> Result<(), String> {
         let q = self.expected.query;
         if row == self.expected.probe_row || row == self.expected.end_row {
             return self.add_row(state, row);
@@ -309,7 +314,13 @@ impl Tracker {
     }
 
     /// Rows that change: removes the row of the group `signature`.
-    fn delete_row(&self, state: &mut State, signature: u64, sequence: u64, row: Row) -> Result<(), String> {
+    fn delete_row(
+        &self,
+        state: &mut State,
+        signature: u64,
+        sequence: u64,
+        row: Row,
+    ) -> Result<(), String> {
         let q = self.expected.query;
         if row == self.expected.probe_row || row == self.expected.end_row {
             return Err(format!("a {q} probe or end-marker row was deleted"));
@@ -467,7 +478,7 @@ mod tests {
         assert_eq!(t.handle(&batch(&rows[3..])), Ok(2));
         let s = t.snapshot();
         assert_eq!(s.received.count, 5);
-        assert!(s.completed_at_ns.is_some());
+        assert!(s.completed_at.is_some());
         assert!(!s.done(t.expected()), "the end marker has not arrived");
         assert!(t.verify().unwrap_err().contains("end marker"));
         assert_eq!(t.handle(&batch(&[end()])), Ok(1));
@@ -494,11 +505,17 @@ mod tests {
     fn the_end_marker_before_the_clock_or_twice_fails() {
         let rows: Vec<Row> = (0..2).map(row).collect();
         let early = Tracker::new(QID, expected_for(Query::Q0, &rows));
-        assert!(early.handle(&batch(&[end()])).unwrap_err().contains("clock"));
+        assert!(early
+            .handle(&batch(&[end()]))
+            .unwrap_err()
+            .contains("clock"));
 
         let twice = started(&rows);
         assert_eq!(twice.handle(&batch(&[end()])), Ok(1));
-        assert!(twice.handle(&batch(&[end()])).unwrap_err().contains("more than once"));
+        assert!(twice
+            .handle(&batch(&[end()]))
+            .unwrap_err()
+            .contains("more than once"));
     }
 
     #[test]
@@ -577,7 +594,12 @@ mod tests {
         let rows: Vec<Row> = (0..1).map(row).collect();
         let t = started(&rows);
         let mut b = batch(&rows);
-        b.results[0].after.as_mut().unwrap().fields.insert("price".into(), number(1.5));
+        b.results[0]
+            .after
+            .as_mut()
+            .unwrap()
+            .fields
+            .insert("price".into(), number(1.5));
         assert!(t.handle(&b).unwrap_err().contains("whole number"));
 
         // q1's price may be fractional; q3's name must be a string.
@@ -601,7 +623,12 @@ mod tests {
         let t = Tracker::new(QID, expected_for(Query::Q3, std::slice::from_ref(&q3_row)));
         t.start_clock();
         let mut b = batch_for(Query::Q3, &[q3_row]);
-        b.results[0].after.as_mut().unwrap().fields.insert("name".into(), number(1.0));
+        b.results[0]
+            .after
+            .as_mut()
+            .unwrap()
+            .fields
+            .insert("name".into(), number(1.0));
         assert!(t.handle(&b).unwrap_err().contains("string"));
     }
 
@@ -656,7 +683,10 @@ mod tests {
 
     /// A q4 tracker expecting categories 10 → 7 and 11 → 3, clock started.
     fn q4_tracker() -> Tracker {
-        let t = Tracker::new(QID, expected_for(Query::Q4, &[q4_row(10, 7), q4_row(11, 3)]));
+        let t = Tracker::new(
+            QID,
+            expected_for(Query::Q4, &[q4_row(10, 7), q4_row(11, 3)]),
+        );
         t.start_clock();
         t
     }
@@ -681,14 +711,26 @@ mod tests {
                 item(Delete, 12, 2, Some(&q4_row(12, 1)), None),
             ],
             vec![item(Update, 2, 3, Some(&q4_row(2, 0)), Some(&end_q4()))],
-            vec![item(Update, 10, 4, Some(&q4_row(10, 6)), Some(&q4_row(10, 7)))],
+            vec![item(
+                Update,
+                10,
+                4,
+                Some(&q4_row(10, 6)),
+                Some(&q4_row(10, 7)),
+            )],
         ];
         for c in calls {
             t.handle(&call(c)).unwrap();
             assert!(!t.snapshot().done(t.expected()));
         }
-        t.handle(&call(vec![item(Update, 11, 5, Some(&q4_row(11, 0)), Some(&q4_row(11, 3)))]))
-            .unwrap();
+        t.handle(&call(vec![item(
+            Update,
+            11,
+            5,
+            Some(&q4_row(11, 0)),
+            Some(&q4_row(11, 3)),
+        )]))
+        .unwrap();
         let s = t.snapshot();
         assert_eq!(s.received.count, 2);
         assert!(s.done(t.expected()));
@@ -700,10 +742,14 @@ mod tests {
     fn an_older_change_to_a_group_is_ignored() {
         use QueryResultItemType::Update;
         let t = q4_tracker();
-        t.handle(&call(vec![item(Update, 10, 9, None, Some(&q4_row(10, 7)))])).unwrap();
-        t.handle(&call(vec![item(Update, 10, 4, None, Some(&q4_row(10, 5)))])).unwrap();
-        t.handle(&call(vec![item(Update, 11, 9, None, Some(&q4_row(11, 3)))])).unwrap();
-        t.handle(&call(vec![item(Update, 2, 9, None, Some(&end_q4()))])).unwrap();
+        t.handle(&call(vec![item(Update, 10, 9, None, Some(&q4_row(10, 7)))]))
+            .unwrap();
+        t.handle(&call(vec![item(Update, 10, 4, None, Some(&q4_row(10, 5)))]))
+            .unwrap();
+        t.handle(&call(vec![item(Update, 11, 9, None, Some(&q4_row(11, 3)))]))
+            .unwrap();
+        t.handle(&call(vec![item(Update, 2, 9, None, Some(&end_q4()))]))
+            .unwrap();
         assert!(t.snapshot().done(t.expected()));
         assert_eq!(t.verify(), Ok(()));
     }
@@ -713,7 +759,8 @@ mod tests {
         use QueryResultItemType::Update;
         let t = q4_tracker();
         for (sig, r) in [(10, q4_row(10, 8)), (11, q4_row(11, 3)), (2, end_q4())] {
-            t.handle(&call(vec![item(Update, sig, 1, None, Some(&r))])).unwrap();
+            t.handle(&call(vec![item(Update, sig, 1, None, Some(&r))]))
+                .unwrap();
         }
         assert!(!t.snapshot().done(t.expected()));
         assert!(t.verify().unwrap_err().contains("answer key"));
@@ -723,16 +770,23 @@ mod tests {
     fn invalid_changes_fail() {
         use QueryResultItemType::{Delete, Update};
         let t = q4_tracker();
-        t.handle(&call(vec![item(Update, 2, 1, None, Some(&end_q4()))])).unwrap();
-        let err = t.handle(&call(vec![item(Delete, 2, 2, Some(&end_q4()), None)])).unwrap_err();
+        t.handle(&call(vec![item(Update, 2, 1, None, Some(&end_q4()))]))
+            .unwrap();
+        let err = t
+            .handle(&call(vec![item(Delete, 2, 2, Some(&end_q4()), None)]))
+            .unwrap_err();
         assert!(err.contains("end-marker"), "{err}");
 
         let t = q4_tracker();
-        let err = t.handle(&call(vec![item(Delete, 10, 1, Some(&q4_row(10, 1)), None)])).unwrap_err();
+        let err = t
+            .handle(&call(vec![item(Delete, 10, 1, Some(&q4_row(10, 1)), None)]))
+            .unwrap_err();
         assert!(err.contains("never added"), "{err}");
 
         let t = q4_tracker();
-        let err = t.handle(&call(vec![item(Update, 0, 1, None, Some(&q4_row(10, 1)))])).unwrap_err();
+        let err = t
+            .handle(&call(vec![item(Update, 0, 1, None, Some(&q4_row(10, 1)))]))
+            .unwrap_err();
         assert!(err.contains("row_signature"), "{err}");
     }
 

@@ -4,7 +4,7 @@
 # Upstream Nexmark V1 runs Flink with the RocksDB state backend. The closest
 # Drasi equivalent is a persistent index: `persistIndex: true` keeps Drasi's
 # element and result indexes in RocksDB. A persistent query needs a replayable
-# source, so run_q0.sh also turns on the gRPC source's write-ahead log.
+# source, so run.sh also turns on the gRPC source's write-ahead log.
 #
 # Identical to drasi_server.memory.yaml otherwise, including telemetry, so the
 # state mode is the only difference between the two.

@@ -171,7 +171,10 @@ impl Evaluator {
             Query::Q8 => return self.q8(node),
             _ => {}
         }
-        self.rows(query, node).into_iter().map(Change::from).collect()
+        self.rows(query, node)
+            .into_iter()
+            .map(Change::from)
+            .collect()
     }
 
     fn q4(&mut self, node: &NodeInsert) -> Vec<Change> {
@@ -198,7 +201,10 @@ impl Evaluator {
                     node.number("dateTime") as i64,
                 );
                 if !self.auctions.contains_key(&bid.0) {
-                    self.early_bids.entry(bid.0).or_default().push((bid.1, bid.2));
+                    self.early_bids
+                        .entry(bid.0)
+                        .or_default()
+                        .push((bid.1, bid.2));
                     return vec![];
                 }
                 vec![bid]
@@ -568,7 +574,8 @@ async fn q0_passes_with_single_item_batches() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn q0_passes_with_large_batches() {
-    let report = run_against_fake(Query::Q0, 5_000, 500, Fault::None, Duration::from_secs(20)).await;
+    let report =
+        run_against_fake(Query::Q0, 5_000, 500, Fault::None, Duration::from_secs(20)).await;
     assert!(report.passed, "{:?}", report.failure);
     assert_eq!(report.delivery.items_max, 500);
     assert_eq!(report.received_digest, report.expected_digest);
@@ -583,7 +590,8 @@ async fn every_other_query_passes() {
         (Query::Q4, 20_000),
         (Query::Q8, 20_000),
     ] {
-        let report = run_against_fake(query, events, 50, Fault::None, Duration::from_secs(30)).await;
+        let report =
+            run_against_fake(query, events, 50, Fault::None, Duration::from_secs(30)).await;
         assert!(report.passed, "{query}: {:?}", report.failure);
         assert_eq!(report.query, query.name());
         assert!(report.results > 0, "{query} should return rows");
@@ -599,19 +607,29 @@ async fn every_other_query_passes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn q4_delivers_more_changes_than_final_rows() {
-    let report = run_against_fake(Query::Q4, 20_000, 50, Fault::None, Duration::from_secs(30)).await;
+    let report =
+        run_against_fake(Query::Q4, 20_000, 50, Fault::None, Duration::from_secs(30)).await;
     assert!(report.passed, "{:?}", report.failure);
     assert_eq!(report.results, 5, "one row per category");
     let items = (report.delivery.items_avg * report.delivery.calls as f64).round() as u64;
-    assert!(items > 10 * report.results, "{items} items for {} rows", report.results);
+    assert!(
+        items > 10 * report.results,
+        "{items} items for {} rows",
+        report.results
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_marker_arriving_before_other_rows_still_passes() {
     for query in [Query::Q0, Query::Q3] {
-        let report =
-            run_against_fake(query, 20_000, 1_000_000, Fault::MarkerFirst, Duration::from_secs(30))
-                .await;
+        let report = run_against_fake(
+            query,
+            20_000,
+            1_000_000,
+            Fault::MarkerFirst,
+            Duration::from_secs(30),
+        )
+        .await;
         assert!(report.passed, "{query}: {:?}", report.failure);
         let t = &report.timings;
         let (marker, last, end) = (
@@ -619,19 +637,24 @@ async fn the_end_marker_arriving_before_other_rows_still_passes() {
             t.t_last_result_ns.unwrap(),
             t.t_end_ns.unwrap(),
         );
-        assert!(marker + 100_000_000 < last, "{query}: rows came 200 ms after the marker");
-        // t_end comes from the monotonic clock, the others from the wall
-        // clock, so allow a millisecond between them.
         assert!(
-            end + 1_000_000 >= last,
-            "{query}: the clock must wait for every row"
+            marker + 100_000_000 < last,
+            "{query}: rows came 200 ms after the marker"
         );
+        assert!(end >= last, "{query}: the clock must wait for every row");
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_end_marker_times_out() {
-    let report = run_against_fake(Query::Q2, 5_000, 50, Fault::DropMarker, Duration::from_secs(2)).await;
+    let report = run_against_fake(
+        Query::Q2,
+        5_000,
+        50,
+        Fault::DropMarker,
+        Duration::from_secs(2),
+    )
+    .await;
     let failure = failure(&report);
     assert!(failure.contains("timed out"), "{failure}");
     assert!(failure.contains("end marker's result"), "{failure}");
@@ -640,38 +663,71 @@ async fn a_missing_end_marker_times_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_row_fails_soon_after_the_end_marker() {
     for query in [Query::Q0, Query::Q4] {
-        let report =
-            run_against_fake(query, 20_000, 50, Fault::DropOneRow, Duration::from_secs(30)).await;
+        let report = run_against_fake(
+            query,
+            20_000,
+            50,
+            Fault::DropOneRow,
+            Duration::from_secs(30),
+        )
+        .await;
         let failure = failure(&report);
-        assert!(failure.contains("after the end marker"), "{query}: {failure}");
+        assert!(
+            failure.contains("after the end marker"),
+            "{query}: {failure}"
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_altered_row_fails_the_digest() {
     for query in [Query::Q0, Query::Q3, Query::Q4, Query::Q8] {
-        let report =
-            run_against_fake(query, 20_000, 50, Fault::AlterOneRow, Duration::from_secs(20)).await;
-        assert!(failure(&report).contains("digest"), "{query}: {:?}", report.failure);
+        let report = run_against_fake(
+            query,
+            20_000,
+            50,
+            Fault::AlterOneRow,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert!(
+            failure(&report).contains("digest"),
+            "{query}: {:?}",
+            report.failure
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_under_reported_ingest_count_fails() {
-    let report = run_against_fake(Query::Q0, 2_000, 50, Fault::UnderReport, Duration::from_secs(20)).await;
+    let report = run_against_fake(
+        Query::Q0,
+        2_000,
+        50,
+        Fault::UnderReport,
+        Duration::from_secs(20),
+    )
+    .await;
     assert!(failure(&report).contains("events_processed"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failure_response_from_the_source_fails() {
-    let report =
-        run_against_fake(Query::Q0, 2_000, 50, Fault::FailureResponse, Duration::from_secs(20)).await;
+    let report = run_against_fake(
+        Query::Q0,
+        2_000,
+        50,
+        Fault::FailureResponse,
+        Duration::from_secs(20),
+    )
+    .await;
     assert!(failure(&report).contains("bad event"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn outputs_include_the_result_and_the_metrics_window() {
-    let report = run_against_fake(Query::Q2, 20_000, 100, Fault::None, Duration::from_secs(20)).await;
+    let report =
+        run_against_fake(Query::Q2, 20_000, 100, Fault::None, Duration::from_secs(20)).await;
     let dir = std::env::temp_dir().join(format!("nexmark-loader-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     write_outputs(&report, &dir).unwrap();

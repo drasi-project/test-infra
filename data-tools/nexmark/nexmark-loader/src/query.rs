@@ -332,7 +332,8 @@ impl AnswerKey {
                     .insert(p.id, (p.name.clone(), window_start(p.date_time)));
             }
             (Query::Q8, Event::Auction(a)) => {
-                self.q8_sellers.insert((a.seller, window_start(a.date_time)));
+                self.q8_sellers
+                    .insert((a.seller, window_start(a.date_time)));
             }
             _ => {}
         }
@@ -392,7 +393,8 @@ impl AnswerKey {
                 }
             }
             Query::Q8 => {
-                let mut persons: Vec<_> = std::mem::take(&mut self.q8_persons).into_iter().collect();
+                let mut persons: Vec<_> =
+                    std::mem::take(&mut self.q8_persons).into_iter().collect();
                 persons.sort_unstable_by_key(|(id, _)| *id);
                 for (id, (name, start)) in persons {
                     if self.q8_sellers.contains(&(id, start)) {
@@ -582,7 +584,14 @@ mod tests {
             person(1003, "CA"),
             bid(2000, 5),
         ];
-        let row = |id: i64| Row(vec![text("p1001"), text("Boise"), text("ID"), Cell::Int(id)]);
+        let row = |id: i64| {
+            Row(vec![
+                text("p1001"),
+                text("Boise"),
+                text("ID"),
+                Cell::Int(id),
+            ])
+        };
         assert_eq!(answer(Query::Q3, &events), vec![row(2000), row(2003)]);
     }
 
@@ -591,7 +600,7 @@ mod tests {
         let events = [
             timed_bid(2000, 900, 15), // before its auction arrives: counts
             timed_auction(2000, 1000, 10, 10, 20),
-            timed_bid(2000, 300, 10), // at dateTime: counts
+            timed_bid(2000, 300, 10),  // at dateTime: counts
             timed_bid(2000, 5000, 21), // after expires: ignored
             timed_auction(2001, 1000, 10, 10, 20),
             timed_bid(2001, 200, 20), // at expires: counts
@@ -614,7 +623,11 @@ mod tests {
             timed_auction(2, 1000, 10, 0, 9),
             timed_bid(2, 5, 1),
         ];
-        assert_eq!(answer(Query::Q4, &odd)[0].0[1], Cell::Int(3), "7 / 2 rounds down");
+        assert_eq!(
+            answer(Query::Q4, &odd)[0].0[1],
+            Cell::Int(3),
+            "7 / 2 rounds down"
+        );
     }
 
     #[test]
@@ -630,7 +643,11 @@ mod tests {
         ];
         assert_eq!(
             answer(Query::Q8, &events),
-            vec![Row(vec![Cell::Int(1001), text("p1001"), Cell::Int(w as i64)])]
+            vec![Row(vec![
+                Cell::Int(1001),
+                text("p1001"),
+                Cell::Int(w as i64)
+            ])]
         );
         assert_eq!(window_start(1_436_918_409_999), 1_436_918_400_000);
         assert_eq!(window_start(1_436_918_410_000), 1_436_918_410_000);
@@ -690,7 +707,11 @@ mod tests {
         assert_ne!(Query::Q4.probe().row.0[1], Cell::Int(0));
         assert_eq!(
             Query::Q8.end_marker(Q8_WINDOW_MS + 3).row,
-            Row(vec![Cell::Int(2), text(END_TAG), Cell::Int(Q8_WINDOW_MS as i64)])
+            Row(vec![
+                Cell::Int(2),
+                text(END_TAG),
+                Cell::Int(Q8_WINDOW_MS as i64)
+            ])
         );
     }
 

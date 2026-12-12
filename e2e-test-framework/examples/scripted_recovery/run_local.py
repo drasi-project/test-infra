@@ -215,7 +215,10 @@ class Scenario:
                 "autoInstallPlugins": False,
                 "verifyPlugins": not args.allow_local_plugins,
                 "plugins": [{"ref": "source/grpc"}, {"ref": "reaction/grpc"}, {"ref": "reaction/sse"}],
-                "instances": [{"definition": {
+                "instances": [{"configurationStore": {"kind": "redb",
+                                                      "path": "./data/config.redb",
+                                                      "keyFile": "./data/config.key"},
+                               "definition": {
                     "version": 1,
                     "instance": {"id": "scripted-recovery", "allowExternalComponentIds": True},
                     "defaults": {"storage": "durable"},

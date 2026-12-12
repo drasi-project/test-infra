@@ -80,6 +80,12 @@ cargo test --locked -p test-run-host script_source_change_generator --lib
 
 ## Restart Variants
 
+The instance keeps its configuration in a redb configuration store
+(`configurationStore` in `server.json`). Without one, the Server seeds the
+definition again at every start: components without a fixed `id` get new IDs,
+so the restarted query replays the source's journal from the start and the new
+reaction delivers every result again.
+
 Each invocation first runs the uninterrupted baseline on fresh data, then the
 selected variant on its own fresh data. The existing `--variant pause` is the
 default. The same 12,000-change files are used in all cases.

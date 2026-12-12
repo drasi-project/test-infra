@@ -18,6 +18,11 @@
   ],
   "instances": [
     {
+      "configurationStore": {
+        "kind": "redb",
+        "path": "./data/config.redb",
+        "keyFile": "./data/config.key"
+      },
       "definition": {
         "version": 1,
         "instance": {

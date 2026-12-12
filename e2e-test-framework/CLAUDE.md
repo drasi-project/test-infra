@@ -179,9 +179,9 @@ The framework deploys as a Drasi SourceProvider:
 - Dispatcher/handler kinds: `DrasiServerChannel` → `DrasiLibInstanceChannel`, `DrasiServerCallback` → `DrasiLibInstanceCallback`.
 - Removed `DrasiServerApi` source dispatcher; embedded drasi-lib instances do not expose an HTTP endpoint.
 
-In this development workspace, the embedded instance uses `drasi-lib`, `drasi-core`, and the application/bootstrap crates from the sibling `drasi-core` checkout through direct path dependencies in `test-run-host/Cargo.toml`. ComputationGraph is the only runtime and requires no feature or configuration opt-in. The removed `test_run_overrides.execution_mode` selector is rejected, including `componentGraph`, `computationGraph`, and null values; omit the field. Runtime overrides support `log_level` only. Inspect `/api/test_runs/<run-id>/drasi_lib_instances/<instance-id>/runtime` for the informational `execution_mode: "computationGraph"` identifier and live `running` status. The endpoint does not provide an engine selector.
+In this development workspace, the embedded instance uses `drasi-lib`, `drasi-core`, the Host SDK and the query plugin (`drasi-transformer-query`, registered in process) from the sibling `drasi-core` checkout through direct path dependencies in `test-run-host/Cargo.toml`. The removed `test_run_overrides.execution_mode` selector is rejected, including `componentGraph`, `computationGraph`, and null values; omit the field. Runtime overrides support `log_level` only (the instance's component log filter). Inspect `/api/test_runs/<run-id>/drasi_lib_instances/<instance-id>/runtime` for the informational `execution_mode: "computationGraph"` identifier and live `running` status.
 
-Schema shape:
+Each instance is configured by one DrasiLib graph definition (`config.definition`). Schema shape:
 
 ```json
 {
@@ -191,52 +191,43 @@ Schema shape:
     "description": "Embedded drasi-lib instance for testing",
     "config": {
       "log_level": "info",
-      "sources": [{
-        "id": "00000000-0000-4000-8000-000000000001",
-        "name": "source1",
-        "kind": "application",
-        "auto_start": true,
-        "config": {}
-      }],
-      "queries": [{
-        "id": "00000000-0000-4000-8000-000000000101",
-        "name": "query1",
-        "query": "MATCH (n) RETURN n",
-        "inputs": ["00000000-0000-4000-8000-000000000001"],
-        "auto_start": true,
-        "config": {}
-      }],
-      "reactions": [{
-        "id": "00000000-0000-4000-8000-000000000201",
-        "name": "reaction1",
-        "kind": "application",
-        "queries": ["00000000-0000-4000-8000-000000000101"],
-        "auto_start": true,
-        "config": {}
-      }]
+      "definition": {
+        "version": 1,
+        "sources": {"source1": {"kind": "application"}},
+        "transformers": {
+          "query1": {
+            "kind": "drasi.query/indexed",
+            "bootstrap": "none",
+            "inputs": ["source1"],
+            "config": {"query": "MATCH (n) RETURN n"}
+          }
+        },
+        "reactions": {
+          "reaction1": {"kind": "application", "completion": "accepted", "inputs": ["query1"]}
+        }
+      }
     }
   }]
 }
 ```
 
 Lifecycle: construct and register `TestRunDrasiLibInstance::new(...)` before
-awaiting `start()`. Initial host configuration starts these registered owners in
-`initialize_sources`; programmatic additions register before honoring
-`start_immediately`. Native source/reaction batches and
-`computation_pipeline().native_source(...).query(...)` build the instance's
-single graph. Only `kind == "application"` sources and reactions are supported.
-The host has no application/noop bootstrap or old plugin-SDK dependency.
+awaiting `start()`, which builds the instance from its definition
+(`DrasiLibBuilder::with_definition`) with a constructor for each `application`
+source (`ApplicationSource::channel_for`) and reaction
+(`ApplicationReaction::channel_for`). Other application roles are refused.
+Source dispatchers (`source_name`) and reaction handlers (`reaction_name`) find
+their application component by its name in the definition. Query results leave
+the instance only through reactions; there is no direct results API and no
+component CRUD API, so change the definition to change the graph. A host process
+has its own logger, so each instance composes its component logging
+(`with_component_logging`) instead of installing it process-wide.
 
-Keep `auto_start` and properties intact in initial configuration and CRUD. Native
-reaction pipes are explicitly bounded; query `dispatch_mode` controls catalogue
-readers, not those pipes. Volatile source buffering does not imply durability;
-legacy WAL settings are rejected rather than silently downgraded.
-
-Shutdown uses `core.shutdown().await?`. Failed startup and interrupted shutdown
-retain the core and component handles until cleanup succeeds. Preserve the
-`Stopping` state and do not remove a registered instance before awaited shutdown.
-Native reaction receivers transfer once to their owned handler; do not replace
-an already transferred binding during an update.
+Shutdown uses `core.shutdown().await?`. A definition the instance refuses fails
+the start without a core. A failed start after the core exists and an interrupted
+shutdown retain the core until cleanup succeeds. Preserve the `Stopping` state
+and do not remove a registered instance before awaited shutdown. Application
+reaction receivers transfer once per start to their owned handler.
 
 The application input dispatcher uses a weak host reference and releases the
 test-run registry read guard before forwarding. Its owned worker is joined
@@ -247,7 +238,7 @@ event timestamps, and surface/latch worker failures instead of silently skipping
 
 ## External Drasi Server Testing
 
-External Drasi Server scenarios use gRPC/HTTP dispatchers and handlers (`GrpcSourceChangeDispatcher`, `GrpcReactionHandler`, HTTP dispatchers/handlers) and the `drasi.v1.SourceService` / `drasi.v1.ReactionService` protocol. Do not rename these external Drasi Server concepts when changing embedded drasi-lib instance hosting.
+External Drasi Server scenarios use gRPC/HTTP dispatchers and handlers (`GrpcSourceChangeDispatcher`, `GrpcReactionHandler`, HTTP dispatchers/handlers) and the `drasi.v1.SourceService` / `drasi.v1.ChangeService` protocol. Each Server instance is one graph definition (`instances[].definition`); its components are applied through `/api/v1/instances/<id>/{sources,queries,reactions}` with `{name, kind, inputs, config}` bodies, and a query's current rows are read through the Server's live view (`/api/v1/instances/<id>/live/<query>/snapshot`). Do not rename these external Drasi Server concepts when changing embedded drasi-lib instance hosting.
 
 ## Logging Configuration (2025-07-31)
 

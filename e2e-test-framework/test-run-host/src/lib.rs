@@ -64,9 +64,6 @@ pub mod sources;
 pub mod test_run_completion;
 pub mod utils;
 
-// Re-export api_models for use by test-service
-pub use drasi_lib_instances::api_models;
-
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct TestRunConfig {
     pub test_id: String,

@@ -24,6 +24,7 @@
                               "kind": "Http",
                               "url": "http://localhost",
                               "port": 9000,
+                              "endpoint": "/sources/20000000-0000-4000-8000-000000000001/events",
                               "timeout_seconds": 60,
                               "batch_events": false
                             },

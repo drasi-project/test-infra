@@ -3,9 +3,9 @@
 Same end-to-end shape as `drasi_server_grpc/`, but the test service uses the
 **adaptive gRPC dispatcher** to optimise throughput under load.
 
-The Server configuration uses the native gRPC source and sink factories in the
-hosting DrasiLib graph. Its 100-item sink batches now use real host-owned
-collection and a flush deadline, with completion only after the receiver
+The Server configuration is one graph definition with the gRPC source and
+reaction plugins. Its reactions send batches of up to 100 changes
+(`maxBatchSize`) with a 50 ms flush deadline, completing only after the receiver
 acknowledges the exact item count. Query text and producer identities are unchanged.
 
 ## What this test does
@@ -28,16 +28,17 @@ test-service  --adaptive gRPC--> Drasi Server  --gRPC reaction--> test-service
 
 ## Prerequisites
 
-- A matching local Server and the independent
-  `drasi-computation-source-grpc`/`drasi-computation-sink-grpc` libraries.
-  Build them from the matching drasi-core checkout with
-  `make build-native-network-plugins`; Server builds alone do not update plugins.
+- A Server built against the matching drasi-core checkout, and the plugin
+  libraries `drasi-source-grpc`, `drasi-reaction-grpc` and the query plugin
+  `drasi-transformer-query`, built from that drasi-core (for example
+  `make build-local-plugins` in drasi-server). Rebuilding the Server alone does
+  not rebuild its plugins.
 - This repository buildable via `cargo build --release`.
 
 ## 1. Start the external Drasi Server
 
-Run from this folder with the matching native library directory. Automatic
-legacy plugin installation is disabled.
+Run from this folder with the matching plugin library directory. Automatic
+plugin installation is disabled.
 
 ```bash
 <path/to/drasi-server> --config drasi_server_config.yaml \
@@ -46,7 +47,7 @@ legacy plugin installation is disabled.
 
 Drasi Server will start:
 
-- gRPC source `facilities-db` on `0.0.0.0:50051`.
+- gRPC source `facilities-db` on `127.0.0.1:50051`.
 - Continuous query `building-comfort` (auto-started).
 - gRPC reaction `building-comfort-out` connecting to `grpc://localhost:50052`
   with `batchSize: 100` to match the higher inbound rate.

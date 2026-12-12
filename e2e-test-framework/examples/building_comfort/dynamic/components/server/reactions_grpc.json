@@ -1,30 +1,36 @@
 [
   {
-    "kind": "grpc",
-    "id": "building-comfort-out",
-    "autoStart": true,
-    "queries": ["building-comfort"],
-    "endpoint": "grpc://localhost:50052",
-    "timeoutMs": 60000,
-    "batchSize": 1,
-    "batchFlushTimeoutMs": 100,
-    "maxRetries": 5,
-    "connectionRetryAttempts": 10,
-    "initialConnectionTimeoutMs": 15000,
-    "metadata": { "x-query-sequence": "building-comfort" }
+    "name": "building-comfort-out",
+    "kind": "drasi.network/grpc-reaction",
+    "inputs": [
+      "building-comfort"
+    ],
+    "config": {
+      "endpoint": "grpc://localhost:50052",
+      "timeoutMs": 60000,
+      "connectTimeoutMs": 15000,
+      "maxBatchSize": 1,
+      "batchFlushTimeoutMs": 100,
+      "metadata": {
+        "x-query-sequence": "building-comfort"
+      }
+    }
   },
   {
-    "kind": "grpc",
-    "id": "building-comfort-floor-agg-out",
-    "autoStart": true,
-    "queries": ["building-comfort-floor-agg"],
-    "endpoint": "grpc://localhost:50053",
-    "timeoutMs": 60000,
-    "batchSize": 1,
-    "batchFlushTimeoutMs": 100,
-    "maxRetries": 5,
-    "connectionRetryAttempts": 10,
-    "initialConnectionTimeoutMs": 15000,
-    "metadata": { "x-query-sequence": "building-comfort-floor-agg" }
+    "name": "building-comfort-floor-agg-out",
+    "kind": "drasi.network/grpc-reaction",
+    "inputs": [
+      "building-comfort-floor-agg"
+    ],
+    "config": {
+      "endpoint": "grpc://localhost:50053",
+      "timeoutMs": 60000,
+      "connectTimeoutMs": 15000,
+      "maxBatchSize": 1,
+      "batchFlushTimeoutMs": 100,
+      "metadata": {
+        "x-query-sequence": "building-comfort-floor-agg"
+      }
+    }
   }
 ]

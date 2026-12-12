@@ -19,7 +19,7 @@ different `*_FILE` selection), applied via REST.
 
 | Surface | How it's configured | Why |
 | --- | --- | --- |
-| Drasi Server source / queries / reactions | **Dynamic** — `POST /api/v1/instances/building-comfort-dynamic/{sources,queries,reactions}` from `components/server/*.json` | Drasi Server accepts full component configs over REST |
+| Drasi Server source / queries / reactions | **Dynamic** — `POST /api/v1/instances/building-comfort-dynamic/{sources,queries,reactions}` from `components/server/*.json` | Drasi Server accepts each component's definition entry (`{name, kind, inputs, config}`) over REST |
 | Test-service (framework) source dispatcher + reaction handler | Static `config.json` | The framework keeps dispatcher/handler in the *test definition*; its REST API only references components by id, so they can't be injected |
 
 ## Layout
@@ -27,15 +27,16 @@ different `*_FILE` selection), applied via REST.
 ```
 dynamic/
   base/
-    drasi_server.empty.yaml         # standard profile: in-memory index, no state store
-    drasi_server.persist_index.yaml # persist_index profile: built-in RocksDB (persistIndex: true)
-    drasi_server.state_store.yaml   # state_store profile: redb plugin state store
+    drasi_server.empty.yaml         # standard profile: every component's state in memory
+    drasi_server.persist_index.yaml # persist_index profile: query indexes in a durable RocksDB store
+    drasi_server.state_store.yaml   # state_store profile: source/reaction state in a durable RocksDB store
+    drasi_server.persist_index_state_store.yaml # both
   components/server/
     source_grpc.json                # gRPC source        (POST /api/v1/instances/building-comfort-dynamic/sources)
-    source_http.json                # HTTP source, adaptiveEnabled: false
-    source_http_adaptive.json       # HTTP source, adaptiveEnabled: true (+ tuned)
+    source_http.json                # HTTP source (fixed id; the Http dispatcher posts to /sources/<id>/events)
+    source_http_adaptive.json       # HTTP source with `config.adaptive` (+ tuned)
     queries.json                    # array; constant across variants
-    reactions_grpc.json             # array; gRPC reactions (batchSize/flush tunable)
+    reactions_grpc.json             # array; gRPC reactions (maxBatchSize/flush tunable)
     reactions_http.json             # array; HTTP webhook reactions
   config.json                       # test-service config (gRPC dispatcher/handlers)
   config.http.json                  # test-service config (HTTP dispatcher/handlers)
@@ -51,8 +52,8 @@ Selectable via `run_dynamic.sh` env vars (or the CI workflow's `variant` input):
 | --- | --- | --- | --- | --- |
 | `grpc_standard` | `source_grpc.json` | `reactions_grpc.json` | 50051 | `config.json` |
 | `grpc_adaptive` | `source_grpc.json` | `reactions_grpc.json` | 50051 | `config.grpc_adaptive.json` (adaptive dispatcher) |
-| `http_standard` | `source_http.json` (`adaptiveEnabled:false`) | `reactions_http.json` | 9000 | `config.http.json` |
-| `http_adaptive` | `source_http_adaptive.json` (`adaptiveEnabled:true`) | `reactions_http.json` | 9000 | `config.http.json` |
+| `http_standard` | `source_http.json` (no `adaptive`) | `reactions_http.json` | 9000 | `config.http.json` |
+| `http_adaptive` | `source_http_adaptive.json` (`config.adaptive`) | `reactions_http.json` | 9000 | `config.http.json` |
 
 Note `http_standard` and `http_adaptive` differ by **one swapped source
 component only** — adaptive batching lives inside the Drasi Server HTTP source,
@@ -60,13 +61,12 @@ so queries, reactions and the test-service config are identical and the
 determinism baselines match (verified in CI: both hashes equal the standard
 baseline).
 
-The HTTP reactions use `recoveryPolicy: auto_skip_gap`. Each test observer stops
-independently when it reaches its record-count target, so one callback endpoint
-can close while the other query is still draining. Skipping that expected
-post-completion delivery gap prevents the HTTP reaction from entering an error
-state and blocking the remaining query.
+Each test observer stops independently when it reaches its record-count target,
+so one callback endpoint can stop accepting while the other query is still
+draining. The HTTP reaction retries a transient delivery failure in place; the
+other query's buffers (`QUERY_TUNING`) absorb its post-completion tail.
 
-For **gRPC**, the source has no `adaptiveEnabled` field, so `grpc_adaptive` puts
+For **gRPC**, the source has no `adaptive` setting, so `grpc_adaptive` puts
 adaptive on the framework *dispatcher* instead (`config.grpc_adaptive.json`);
 gRPC streaming delivers each event as a discrete message, so that is also
 loss-free. (HTTP's `/events/batch` dispatcher path is **not** loss-free — it
@@ -83,10 +83,10 @@ signal, not a config nuisance.
 
 | Axis | Env var | Workflow input | Values (default) | Configures | Applies to |
 | --- | --- | --- | --- | --- | --- |
-| Source adaptive batching | `BATCHING_SPEED` | `batching_speed` | low / medium / high (**medium**) | adaptive source `adaptiveMax*` / gRPC adaptive dispatcher `batch_size`+`batch_timeout_ms` | adaptive variants only |
-| Query capacity | `QUERY_TUNING` | `query_tuning` | low / medium / high (**medium**) | `priorityQueueCapacity`, `dispatchBufferCapacity` on every query, including live input queued during bootstrap | all dynamic |
-| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | instance-level `persistIndex: true` (built-in RocksDB) + source WAL durability | all dynamic |
-| State store | `STATE_STORE` | `state_store` | true / false (**false**) | instance-level redb `stateStore` | all dynamic |
+| Source adaptive batching | `BATCHING_SPEED` | `batching_speed` | low / medium / high (**medium**) | adaptive source `config.adaptive.maxBatchSize`/`maxWaitMs` / gRPC adaptive dispatcher `batch_size`+`batch_timeout_ms` | adaptive variants only |
+| Query capacity | `QUERY_TUNING` | `query_tuning` | low / medium / high (**medium**) | the capacity of every query's input pipes (its input queue, formerly `priorityQueueCapacity`) and of its reactions' input pipes (its output queue, formerly `dispatchBufferCapacity`), `inputs[].pipe.capacity`. With `persist_index` the queries read the source's durable journal, whose capacity is `WAL_MAX_EVENTS`. | all dynamic |
+| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | queries' indexes in the durable store (`defaults.storage.transformers`) + the source's durable journal (`admission`) | all dynamic |
+| State store | `STATE_STORE` | `state_store` | true / false (**false**) | sources' and reactions' state in the durable store (`defaults.storage`) | all dynamic |
 
 `medium` (batching/query) and `false` (index/state store) equal the committed
 defaults, so those settings are explicit no-ops; only the other values change
@@ -95,11 +95,11 @@ four on/off combinations is valid.
 
 ### Preset values
 
-| Preset | `batching_speed` (batch_size / wait_ms) | `query_tuning` (priorityQueue / dispatchBuffer / bootstrapBuffer) |
+| Preset | `batching_speed` (batch_size / wait_ms) | `query_tuning` (query input pipes / reaction input pipes) |
 | --- | --- | --- |
-| low | 100 / 10 | 1000 / 100 / 1000 |
-| medium | 1000 / 50 | 10000 / 1000 / 10000 |
-| high | 5000 / 200 | 100000 / 10000 / 100000 |
+| low | 100 / 10 | 1000 / 100 |
+| medium | 1000 / 50 | 10000 / 1000 |
+| high | 5000 / 200 | 100000 / 10000 |
 
 ### Server instance profiles (`persist_index` × `state_store`)
 
@@ -108,15 +108,14 @@ base yaml under `base/`:
 
 | `persist_index` | `state_store` | Base yaml | Effect |
 | --- | --- | --- | --- |
-| false | false | `drasi_server.empty.yaml` | In-memory index, no state store (baseline). |
-| true | false | `drasi_server.persist_index.yaml` | `persistIndex: true` → built-in RocksDB index. A persistent query rejects non-replay sources, so the driver also enables **source WAL durability** (`durability.enabled`, `WAL_MAX_EVENTS` default 500000). Loss-free but slower (see limitations). |
-| false | true | `drasi_server.state_store.yaml` | `stateStore: { kind: redb, path: ./data/state.redb }` for plugin state persistence. |
+| false | false | `drasi_server.empty.yaml` | Every component's state in memory (baseline). |
+| true | false | `drasi_server.persist_index.yaml` | The queries' indexes are kept in the durable store `durable` (built-in RocksDB, `defaults.storage.transformers`). The driver also gives the source a **durable journal** in that store (`admission`, capacity `WAL_MAX_EVENTS`, default 500000), so the queries' input can be replayed after a restart. |
+| false | true | `drasi_server.state_store.yaml` | The sources' and reactions' state is kept in the durable store (`defaults.storage`). |
 | true | true | `drasi_server.persist_index_state_store.yaml` | Both of the above. |
 
-RocksDB index/WAL and the redb state store are written under `./data` relative
-to the server's working directory; the driver runs the server from `WORK_DIR`
-and pre-creates `./data` (and the RocksDB index dir) so nothing lands in the
-source tree.
+The durable store is written under `./data/durable` relative to the server's
+working directory; the driver runs the server from `WORK_DIR` and pre-creates
+the directory so nothing lands in the source tree.
 
 
 
@@ -208,8 +207,9 @@ DRASI_SOURCE_PORT=9000 TEST_CFG_SRC="$PWD/config.http.json" ./run_dynamic.sh
 
 > Note: `100k` and especially `1m` produce a large initial insert burst
 > (`1m` ≈ 2.21M bootstrap events); allow extra time and, if combined with
-> `PERSIST_INDEX=true`, expect it to be much slower (WAL fsync per event) — the
-> driver auto-raises `WAL_MAX_EVENTS` to cover the bigger dataset.
+> `PERSIST_INDEX=true`, expect it to be much slower (durable journal) — the
+> driver auto-raises `WAL_MAX_EVENTS` (the journal's capacity) to cover the
+> bigger dataset.
 
 ## Apply order
 
@@ -357,11 +357,9 @@ Queries stay constant (`queries.json`) across transports.
   determinism SHAs equal to the standard/memory baselines — they change
   performance or persistence, not results. A SHA mismatch or a hang (stop
   trigger never firing) is a real bug signal.
-- **`persist_index` is much slower.** The RocksDB index plus the *mandatory*
-  source WAL durability (a persistent query rejects non-replay sources) is ~10x
-  slower here, dominated by the WAL doing one fsync'd redb transaction per event.
-  This is a performance limitation, not a correctness issue — see
-  [issue-drafts/wal-per-event-fsync-throughput.md](../../../../issue-drafts/wal-per-event-fsync-throughput.md).
+- **`persist_index` is much slower.** The durable query indexes plus the
+  source's durable journal commit every event to the durable store. This is a
+  performance limitation, not a correctness issue.
 - **drasi-lib config is out of scope** for this phase (Drasi Server only). The
   embedded drasi-lib instance runs with near-default config; its runtime /
   metrics / auth knobs are not currently configurable through the framework.

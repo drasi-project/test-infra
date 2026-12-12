@@ -22,7 +22,6 @@
                 "source_change_dispatchers": [
                   {
                     "kind": "DrasiLibInstanceChannel",
-                    "source_id": "10000000-0000-4000-8000-000000000001",
                     "buffer_size": 2048,
                     "drasi_lib_instance_id": "internal-drasi-lib",
                     "source_name": "facilities-db"
@@ -127,7 +126,6 @@
                 "test_reaction_id": "building-comfort",
                 "output_handler": {
                   "kind": "DrasiLibInstanceChannel",
-                  "reaction_id": "10000000-0000-4000-8000-000000000201",
                   "buffer_size": 1024,
                   "drasi_lib_instance_id": "internal-drasi-lib",
                   "reaction_name": "building-comfort-alerts"
@@ -143,7 +141,6 @@
                 "test_reaction_id": "building-comfort-floor-agg",
                 "output_handler": {
                   "kind": "DrasiLibInstanceChannel",
-                  "reaction_id": "10000000-0000-4000-8000-000000000202",
                   "buffer_size": 1024,
                   "drasi_lib_instance_id": "internal-drasi-lib",
                   "reaction_name": "building-comfort-floor-agg-alerts"
@@ -163,59 +160,70 @@
                 "description": "Embedded drasi-lib instance for testing",
                 "config": {
                   "log_level": "info",
-                  "sources": [
-                    {
-                      "id": "10000000-0000-4000-8000-000000000001",
-                      "kind": "application",
-                      "auto_start": true,
-                      "config": {},
-                      "name": "facilities-db"
-                    }
-                  ],
-                  "queries": [
-                    {
-                      "id": "10000000-0000-4000-8000-000000000101",
-                      "query": "MATCH (r:Room) RETURN elementId(r) AS RoomId, r.temperature, r.humidity, r.co2",
-                      "inputs": [
-                        "10000000-0000-4000-8000-000000000001"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "all-rooms"
+                  "definition": {
+                    "version": 1,
+                    "instance": {
+                      "allowExternalComponentIds": true
                     },
-                    {
-                      "id": "10000000-0000-4000-8000-000000000102",
-                      "query": "MATCH (f:Floor)-[:FLOOR_ROOM]->(r:Room) WITH f, avg(r.temperature) AS AvgTemperature, max(r.co2) AS MaxCo2, min(r.humidity) AS MinHumidity, count(r) AS RoomCount RETURN elementId(f) AS FloorId, AvgTemperature, MaxCo2, MinHumidity, RoomCount",
-                      "inputs": [
-                        "10000000-0000-4000-8000-000000000001"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "floor-agg"
-                    }
-                  ],
-                  "reactions": [
-                    {
-                      "id": "10000000-0000-4000-8000-000000000201",
-                      "kind": "application",
-                      "queries": [
-                        "10000000-0000-4000-8000-000000000101"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "building-comfort-alerts"
+                    "defaults": {
+                      "pipeCapacity": 1000
                     },
-                    {
-                      "id": "10000000-0000-4000-8000-000000000202",
-                      "kind": "application",
-                      "queries": [
-                        "10000000-0000-4000-8000-000000000102"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "building-comfort-floor-agg-alerts"
+                    "sources": {
+                      "facilities-db": {
+                        "kind": "application"
+                      }
+                    },
+                    "transformers": {
+                      "all-rooms": {
+                        "kind": "drasi.query/indexed",
+                        "id": "10000000-0000-4000-8000-000000000101",
+                        "bootstrap": "none",
+                        "inputs": [
+                          {
+                            "from": "facilities-db",
+                            "pipe": {
+                              "capacity": 10000
+                            }
+                          }
+                        ],
+                        "config": {
+                          "query": "MATCH (r:Room) RETURN elementId(r) AS RoomId, r.temperature, r.humidity, r.co2"
+                        }
+                      },
+                      "floor-agg": {
+                        "kind": "drasi.query/indexed",
+                        "id": "10000000-0000-4000-8000-000000000102",
+                        "bootstrap": "none",
+                        "inputs": [
+                          {
+                            "from": "facilities-db",
+                            "pipe": {
+                              "capacity": 10000
+                            }
+                          }
+                        ],
+                        "config": {
+                          "query": "MATCH (f:Floor)-[:FLOOR_ROOM]->(r:Room) WITH f, avg(r.temperature) AS AvgTemperature, max(r.co2) AS MaxCo2, min(r.humidity) AS MinHumidity, count(r) AS RoomCount RETURN elementId(f) AS FloorId, AvgTemperature, MaxCo2, MinHumidity, RoomCount"
+                        }
+                      }
+                    },
+                    "reactions": {
+                      "building-comfort-alerts": {
+                        "kind": "application",
+                        "completion": "accepted",
+                        "inputs": [
+                          "all-rooms"
+                        ]
+                      },
+                      "building-comfort-floor-agg-alerts": {
+                        "kind": "application",
+                        "completion": "accepted",
+                        "inputs": [
+                          "floor-agg"
+                        ]
+                      }
                     }
-                  ]
+                  }
                 }
               }
             ]

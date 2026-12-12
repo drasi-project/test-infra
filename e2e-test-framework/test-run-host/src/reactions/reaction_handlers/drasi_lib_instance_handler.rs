@@ -7,9 +7,9 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use drasi_lib::{
     channels::QueryResult,
-    computation::v1::{InputEnvelope, QueryChangeCodec},
-    context::workers::{join_owned_worker, spawn_owned_worker, WorkerCompletion},
-    ComponentId, ComponentName,
+    graph::{InputEnvelope, QueryChangeCodec},
+    workers::{join_owned_worker, spawn_owned_scoped_worker, WorkerCompletion},
+    ComponentName,
 };
 use test_data_store::{
     test_repo_storage::models::{
@@ -37,7 +37,6 @@ enum Projection {
 #[derive(Clone)]
 struct Settings {
     instance: TestRunDrasiLibInstanceId,
-    reaction_id: ComponentId,
     reaction_name: ComponentName,
     capacity: usize,
     projection: Projection,
@@ -130,7 +129,6 @@ impl DrasiLibInstanceHandler {
                 &id.test_run_id,
                 &definition.drasi_lib_instance_id,
             ),
-            reaction_id: definition.reaction_id,
             reaction_name: definition.reaction_name,
             capacity: definition.buffer_size.unwrap_or(1024),
             projection: Projection::Changes {
@@ -148,7 +146,6 @@ impl DrasiLibInstanceHandler {
                 &id.test_run_id,
                 &definition.drasi_lib_instance_id,
             ),
-            reaction_id: definition.reaction_id,
             reaction_name: definition.reaction_name,
             capacity: 1024,
             projection: Projection::Batch {
@@ -177,7 +174,9 @@ impl DrasiLibInstanceHandler {
                         .drasi_lib_instances
                         .get(&settings.instance.test_drasi_lib_instance_id)
                         .context("application handler instance is unavailable")?;
-                    instance.take_reaction_receiver(&settings.reaction_id).await
+                    instance
+                        .take_reaction_receiver(settings.reaction_name.as_str())
+                        .await
                 };
                 tokio::select! {
                     result = bind => return result.map(Some),
@@ -219,7 +218,7 @@ impl DrasiLibInstanceHandler {
                     None => return Ok(()),
                 }
             };
-            let result = QueryChangeCodec::to_legacy_result(&input.envelope)?;
+            let result = QueryChangeCodec::to_query_result(&input.envelope)?;
             match &settings.projection {
                 Projection::Batch { .. } => {
                     let message = ReactionHandlerMessage::Invocation(ReactionInvocation {
@@ -240,7 +239,6 @@ impl DrasiLibInstanceHandler {
                 Projection::Changes { include_profiling } => {
                     let mut metadata = serde_json::json!({
                         "drasi_lib_instance_id": settings.instance.to_string(),
-                        "reaction_id": settings.reaction_id,
                         "reaction_name": settings.reaction_name,
                     });
                     if let Some(profiling) = result_profiling(&result, *include_profiling)? {
@@ -298,7 +296,7 @@ impl ReactionOutputHandler for DrasiLibInstanceHandler {
         let mut observed = status.subscribe();
         let mut host = self.host.subscribe();
         let settings = self.settings.clone();
-        let registered = spawn_owned_worker(&self.worker, async move {
+        let registered = spawn_owned_scoped_worker(&self.worker, async move {
             let result = async {
                 if let Some(receiver) = Self::receiver(&settings, &mut host, &mut observed).await? {
                     Self::forward(&settings, receiver, &sender, &mut observed).await?;
@@ -395,7 +393,6 @@ impl ReactionOutputHandler for DrasiLibInstanceHandler {
     async fn metrics(&self) -> Option<serde_json::Value> {
         let mut metrics = serde_json::json!({
             "drasi_lib_instance_id": self.settings.instance.to_string(),
-            "reaction_id": self.settings.reaction_id,
             "reaction_name": self.settings.reaction_name,
         });
         match &self.settings.projection {

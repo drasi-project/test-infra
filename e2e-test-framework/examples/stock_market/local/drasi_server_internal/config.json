@@ -22,7 +22,6 @@
                 "source_change_dispatchers": [
                   {
                     "kind": "DrasiLibInstanceChannel",
-                    "source_id": "20000000-0000-4000-8000-000000000001",
                     "buffer_size": 2048,
                     "drasi_lib_instance_id": "internal-drasi-server",
                     "source_name": "stock-trades-db"
@@ -130,7 +129,6 @@
                 "test_reaction_id": "stock-market",
                 "output_handler": {
                   "kind": "DrasiLibInstanceChannel",
-                  "reaction_id": "20000000-0000-4000-8000-000000000201",
                   "buffer_size": 1024,
                   "drasi_lib_instance_id": "internal-drasi-server",
                   "reaction_name": "stock-market-alerts"
@@ -150,61 +148,81 @@
                 "description": "Embedded drasi-lib instance for stock trading",
                 "config": {
                   "log_level": "info",
-                  "sources": [
-                    {
-                      "id": "20000000-0000-4000-8000-000000000001",
-                      "kind": "application",
-                      "auto_start": true,
-                      "config": {},
-                      "name": "stock-trades-db"
-                    }
-                  ],
-                  "queries": [
-                    {
-                      "id": "20000000-0000-4000-8000-000000000101",
-                      "query": "MATCH (s:Stock) RETURN elementId(s) AS StockId, s.symbol, s.name, s.price, s.volume, s.daily_open, s.price_change",
-                      "inputs": [
-                        "20000000-0000-4000-8000-000000000001"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "all-stocks"
+                  "definition": {
+                    "version": 1,
+                    "instance": {
+                      "allowExternalComponentIds": true
                     },
-                    {
-                      "id": "20000000-0000-4000-8000-000000000102",
-                      "query": "MATCH (s:Stock) WHERE s.volume > 50000000 RETURN elementId(s) AS StockId, s.symbol, s.volume, s.price",
-                      "inputs": [
-                        "20000000-0000-4000-8000-000000000001"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "high-volume-trades"
+                    "defaults": {
+                      "pipeCapacity": 1000
                     },
-                    {
-                      "id": "20000000-0000-4000-8000-000000000103",
-                      "query": "MATCH (s:Stock) WHERE abs(s.price - s.daily_open) > (s.daily_open * 0.05) RETURN elementId(s) AS StockId, s.symbol, s.price, s.daily_open, s.price_change",
-                      "inputs": [
-                        "20000000-0000-4000-8000-000000000001"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "price-movements"
+                    "sources": {
+                      "stock-trades-db": {
+                        "kind": "application"
+                      }
+                    },
+                    "transformers": {
+                      "all-stocks": {
+                        "kind": "drasi.query/indexed",
+                        "id": "20000000-0000-4000-8000-000000000101",
+                        "bootstrap": "none",
+                        "inputs": [
+                          {
+                            "from": "stock-trades-db",
+                            "pipe": {
+                              "capacity": 10000
+                            }
+                          }
+                        ],
+                        "config": {
+                          "query": "MATCH (s:Stock) RETURN elementId(s) AS StockId, s.symbol, s.name, s.price, s.volume, s.daily_open, s.price_change"
+                        }
+                      },
+                      "high-volume-trades": {
+                        "kind": "drasi.query/indexed",
+                        "id": "20000000-0000-4000-8000-000000000102",
+                        "bootstrap": "none",
+                        "inputs": [
+                          {
+                            "from": "stock-trades-db",
+                            "pipe": {
+                              "capacity": 10000
+                            }
+                          }
+                        ],
+                        "config": {
+                          "query": "MATCH (s:Stock) WHERE s.volume > 50000000 RETURN elementId(s) AS StockId, s.symbol, s.volume, s.price"
+                        }
+                      },
+                      "price-movements": {
+                        "kind": "drasi.query/indexed",
+                        "id": "20000000-0000-4000-8000-000000000103",
+                        "bootstrap": "none",
+                        "inputs": [
+                          {
+                            "from": "stock-trades-db",
+                            "pipe": {
+                              "capacity": 10000
+                            }
+                          }
+                        ],
+                        "config": {
+                          "query": "MATCH (s:Stock) WHERE abs(s.price - s.daily_open) > (s.daily_open * 0.05) RETURN elementId(s) AS StockId, s.symbol, s.price, s.daily_open, s.price_change"
+                        }
+                      }
+                    },
+                    "reactions": {
+                      "stock-market-alerts": {
+                        "kind": "application",
+                        "completion": "accepted",
+                        "inputs": [
+                          "all-stocks",
+                          "high-volume-trades",
+                          "price-movements"
+                        ]
+                      }
                     }
-                  ],
-                  "reactions": [
-                    {
-                      "id": "20000000-0000-4000-8000-000000000201",
-                      "kind": "application",
-                      "queries": [
-                        "20000000-0000-4000-8000-000000000101",
-                        "20000000-0000-4000-8000-000000000102",
-                        "20000000-0000-4000-8000-000000000103"
-                      ],
-                      "auto_start": true,
-                      "config": {},
-                      "name": "stock-market-alerts"
-                    }
-                  ]
+                  }
                 }
               }
             ]

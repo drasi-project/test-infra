@@ -31,8 +31,14 @@ no network hop, no separate process to start, and no plugin install step.
 ## Configuration highlights
 
 - `data_store.test_repos[0].local_tests[0].drasi_lib_instances[0]`: the
-  embedded drasi-lib instance, with one source (`facilities-db`,
-  `kind: application`), two queries, and two application reactions.
+  embedded drasi-lib instance. Its `config.definition` is the instance's graph
+  definition: one `application` source (`facilities-db`), two
+  `drasi.query/indexed` queries with fixed `id`s (their `query_id` is part of
+  each result record) and two `application` reactions. The dispatcher's
+  `source_name` and the handlers' `reaction_name` name these application
+  components. Query inputs have pipes of 10,000 and the other pipes 1,000
+  (`defaults.pipeCapacity`), so when one reaction reaches its stop threshold the
+  other query's tail is buffered rather than stalling the shared source.
 - `data_store_path: "./test_data_cache"` and `source_path: "./dev_repo"`
   are resolved relative to this folder, so paths stay valid when the test
   is launched from inside the folder.
@@ -57,8 +63,8 @@ uses it without an engine override:
 ```
 
 This object belongs in `test_run_host.test_runs[0].drasi_lib_instances`.
-The existing application source/reaction implementations remain in use; no
-Drasi Server or dynamic plugins are loaded. The removed
+The test host supplies the application source and reactions and registers the
+query plugin in process; no Drasi Server or dynamic plugins are loaded. The removed
 `test_run_overrides.execution_mode` setting is rejected for all values, including
 `componentGraph`, `computationGraph`, and null. Omit it rather than using an old
 runtime label for a new benchmark. Runtime overrides support `log_level` only.

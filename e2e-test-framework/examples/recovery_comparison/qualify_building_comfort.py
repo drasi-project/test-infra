@@ -206,7 +206,7 @@ def verify_expected_snapshots(snapshots, nodes, relations):
          "Humidity": value["humidity"], "Co2": value["co2"]}
         for key, value in rooms.items()
     ]
-    actual_rooms = snapshots[QUERIES[0]]["data"]
+    actual_rooms = [change["after"] for change in snapshots[QUERIES[0]]]
     if sorted(actual_rooms, key=lambda row: row["RoomId"]) != sorted(expected_rooms, key=lambda row: row["RoomId"]):
         raise ValueError("Room snapshot differs from the final source data")
     floors = {}
@@ -215,7 +215,7 @@ def verify_expected_snapshots(snapshots, nodes, relations):
             if "Floor" not in nodes[str(relation["start_id"])]["labels"]:
                 raise ValueError("A floor-room relationship does not start at a floor")
             floors.setdefault(str(relation["start_id"]), []).append(rooms[str(relation["end_id"])])
-    actual_floors = snapshots[QUERIES[1]]["data"]
+    actual_floors = [change["after"] for change in snapshots[QUERIES[1]]]
     if len(actual_floors) != len(floors) or {row["FloorId"] for row in actual_floors} != set(floors):
         raise ValueError(
             f"Floor snapshot must have one row per floor ({len(floors)}), got {len(actual_floors)}"
@@ -241,11 +241,12 @@ def configuration(workload, output, network, collector, run_suffix):
         "logLevel": "info", "persistConfig": True, "enableUi": False,
         "verifyPlugins": False, "autoInstallPlugins": False,
         "metrics": {"endpoint": collector.endpoint, "exportIntervalMs": 250, "exportTimeoutMs": 1000},
-        "instances": [{
-            "id": INSTANCE, "persistIndex": True,
-            "stateStore": {"kind": "redb", "path": "./data/state.redb"},
-            "sources": [], "queries": [], "reactions": [],
-        }],
+        "instances": [{"definition": {
+            "version": 1,
+            "instance": {"id": INSTANCE, "allowExternalComponentIds": True},
+            "defaults": {"storage": "durable"},
+            "storage": {"durable": {"kind": "drasi.rocksdb/indexes", "config": {"path": "./data/durable"}}},
+        }}],
     }
     test = json.loads((DYNAMIC / "config.json").read_text())
     store = test["data_store"]
@@ -266,14 +267,17 @@ def configuration(workload, output, network, collector, run_suffix):
     run["test_run_id"] = run_suffix
     run_id = f"{run['test_repo_id']}.{run['test_id']}.{run_suffix}"
     source = json.loads((DYNAMIC / "components/server/source_grpc.json").read_text())
-    source.update({"host": "127.0.0.1", "port": source_port,
-                   "durability": {"enabled": True, "max_events": 500000}})
-    queries = copy.deepcopy(workload["queries"])
+    source["config"].update({"host": "127.0.0.1", "port": source_port})
+    source["admission"] = {"storage": "durable", "capacity": 500000}
+    queries = json.loads((DYNAMIC / "components/server/queries.json").read_text())
+    # The queries read the source's durable journal (capacity 500000), whose
+    # pipes take no capacity of their own.
     for query in queries:
-        query.update({"priorityQueueCapacity": 10000, "dispatchBufferCapacity": 10000, "outboxCapacity": 100000})
+        query["config"]["outboxCapacity"] = 100000
     reactions = json.loads((DYNAMIC / "components/server/reactions_grpc.json").read_text())
     for reaction, port in zip(reactions, (room_port, floor_port)):
-        reaction["endpoint"] = f"grpc://127.0.0.1:{port}"
+        reaction["config"]["endpoint"] = f"grpc://127.0.0.1:{port}"
+        reaction["inputs"] = [{"from": name, "pipe": {"capacity": 10000}} for name in reaction["inputs"]]
     return server, test, source, queries, reactions, run_id, service_port
 
 
@@ -287,7 +291,11 @@ def qualify(args):
     try:
         workload = json.loads(args.workload.read_text())
         canonical_queries = json.loads((DYNAMIC / "components/server/queries.json").read_text())
-        if workload["queries"] != canonical_queries or len(workload["sources"]) != 1:
+        workload_queries = [(query["id"], query["query"], query["inputs"]) for query in workload["queries"]]
+        expected_queries = [
+            (query["name"], query["config"]["query"], query["inputs"]) for query in canonical_queries
+        ]
+        if workload_queries != expected_queries or len(workload["sources"]) != 1:
             raise ValueError("Only the finite, time-independent two-query Building Comfort profile is qualified")
         source_definition = workload["sources"][0]
         if source_definition["test_source_id"] != SOURCE or source_definition["kind"] != "Model":
@@ -312,7 +320,10 @@ def qualify(args):
         }
         plugin_dir = output / "plugins"
         plugin_dir.mkdir()
-        for library in ("libdrasi_source_grpc", "libdrasi_reaction_grpc"):
+        # The query plugin evaluates the queries; the SSE reaction is the
+        # Server's live view, which reads the final snapshots.
+        for library in ("libdrasi_source_grpc", "libdrasi_reaction_grpc",
+                        "libdrasi_transformer_query", "libdrasi_reaction_sse"):
             matches = [path for path in args.plugins_dir.glob(library + ".*") if path.suffix in (".so", ".dylib")]
             if len(matches) != 1:
                 raise ValueError(f"Require one rebuilt {library} shared library")
@@ -336,7 +347,7 @@ def qualify(args):
             workload, output, ports(5), collector, "run_" + uuid.uuid4().hex,
         )
         server_root = output / "server"
-        (server_root / "data" / ("id-" + INSTANCE.encode().hex()) / "index").mkdir(parents=True)
+        (server_root / "data" / "durable").mkdir(parents=True)
         (output / "repository" / "building_comfort").mkdir(parents=True)
         config_path = output / "server.yaml"
         test_path = output / "framework.json"
@@ -368,7 +379,7 @@ def qualify(args):
             children.append(server)
             wait_until("Server reconstruction", lambda: request(admin + "/health"), [server, framework], 120)
             restored = request(api + "/queries")["data"]
-            if {query["id"] for query in restored} != set(QUERIES):
+            if {query["name"] for query in restored} != set(QUERIES):
                 raise ValueError("Restart did not restore both queries; reapplying is forbidden")
             cursors = wait_until(
                 "Actual restored input cursors", lambda: recovered_cursors(server.log, total),
@@ -386,7 +397,7 @@ def qualify(args):
             return proof
 
         proof = wait_until("Processing and recorded output", boundary, [server, framework], args.timeout)
-        snapshots = {query: request(api + "/queries/" + quote(query, safe="") + "/results") for query in QUERIES}
+        snapshots = {query: request(api + "/live/" + quote(query, safe="") + "/snapshot") for query in QUERIES}
         write_json(output / "observed-boundary.json", proof)
         for query, snapshot in snapshots.items():
             write_json(output / f"snapshot-{query}.json", snapshot)
@@ -421,9 +432,12 @@ def qualify(args):
             files = sorted(Path(loggers[0]["output_folder_path"]).glob("*.jsonl"))
             manifest["queries"].append({
                 "query_id": query, "config_fingerprint": fingerprint(config),
-                "identity_contract": "grpc-query-sequence-row-operation-v1",
+                # The gRPC reaction calls ChangeService/ProcessChanges: each record
+                # holds one change and its producing output, whose alias is the query.
+                "identity_contract": "grpc-output-sequence-identity-operation-v1",
                 "identity_pointer": "/payload/headers/x-drasi-producer-key",
-                "query_id_pointer": "/payload/request_body/query_id", "payload_pointer": "/payload/request_body/result",
+                "query_id_pointer": "/payload/request_body/output/alias",
+                "payload_pointer": "/payload/request_body/change",
                 "event_files": [str(path) for path in files], "snapshot_file": str(snapshot),
             })
         capture = output / "capture.json"

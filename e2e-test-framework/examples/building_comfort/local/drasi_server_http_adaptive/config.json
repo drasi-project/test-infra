@@ -28,7 +28,7 @@
                               "adaptive_enabled": true,
                               "batch_size": 1000,
                               "batch_timeout_ms": 50,
-                              "source_id": "events-http"
+                              "source_id": "20000000-0000-4000-8000-000000000001"
                             },
                             {
                               "kind": "JsonlFile",

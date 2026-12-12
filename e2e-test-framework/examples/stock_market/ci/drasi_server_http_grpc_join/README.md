@@ -49,8 +49,11 @@ test-service --gRPC source--+
 ## Files in this folder
 
 - `config.json` &mdash; E2E test framework config (two sources + one reaction).
-- `drasi_server_config.yaml` &mdash; Drasi Server config (two sources, one
-  Cypher query, one HTTP reaction).
+- `drasi_server_config.yaml` &mdash; Drasi Server config: one instance whose
+  graph definition has two sources, one `drasi.query/indexed` query and one
+  HTTP reaction. The HTTP source has a fixed `id`, because the framework's
+  `Http` dispatcher posts to `/sources/<source id>/events` (its `endpoint` in
+  `config.json`).
 - `dev_repo/stock_market/sources/watchlist-db/source_change_scripts/source_change_scripts_00000.jsonl`
   &mdash; The watchlist replay script (seed + timed edits).
 - `run_test_ci.sh` &mdash; CI runner: downloads drasi-server, patches
@@ -86,7 +89,11 @@ its query state from them.
 
   In either case the `source/http`, `source/grpc`, `reaction/http`, and
   `reaction/log` plugins are fetched automatically
-  (`autoInstallPlugins: true`).
+  (`autoInstallPlugins: true`). The query is a `drasi.query/indexed`
+  transformer, so the Server's plugins directory must also hold the query
+  plugin (`drasi-transformer-query`), for example from
+  `make build-local-plugins` in a drasi-server checkout beside drasi-core.
+  Plugins must come from the drasi-core the Server was built with.
 - This repository buildable via `cargo build --release`.
 
 ## Running locally

@@ -1,98 +1,98 @@
 [
   {
-    "kind": "http",
-    "id": "building-comfort-out",
-    "autoStart": true,
-    "recoveryPolicy": "auto_skip_gap",
-    "queries": [
+    "name": "building-comfort-out",
+    "kind": "drasi.network/http-reaction",
+    "inputs": [
       "building-comfort"
     ],
-    "baseUrl": "http://localhost:9001",
-    "timeoutMs": 60000,
-    "outputTemplates": {
-      "routes": {
-        "building-comfort": {
-          "added": {
-            "method": "POST",
-            "url": "/reaction",
-            "headers": {
-              "Content-Type": "application/json",
-              "X-Query-Sequence": "building-comfort"
-            }
-          },
-          "updated": {
-            "method": "POST",
-            "url": "/reaction",
-            "headers": {
-              "Content-Type": "application/json",
-              "X-Query-Sequence": "building-comfort"
-            }
-          },
-          "deleted": {
-            "method": "POST",
-            "url": "/reaction",
-            "headers": {
-              "Content-Type": "application/json",
-              "X-Query-Sequence": "building-comfort"
+    "config": {
+      "baseUrl": "http://localhost:9001",
+      "timeoutMs": 60000,
+      "outputTemplates": {
+        "routes": {
+          "building-comfort": {
+            "added": {
+              "method": "POST",
+              "url": "/reaction",
+              "headers": {
+                "Content-Type": "application/json",
+                "X-Query-Sequence": "building-comfort"
+              }
+            },
+            "updated": {
+              "method": "POST",
+              "url": "/reaction",
+              "headers": {
+                "Content-Type": "application/json",
+                "X-Query-Sequence": "building-comfort"
+              }
+            },
+            "deleted": {
+              "method": "POST",
+              "url": "/reaction",
+              "headers": {
+                "Content-Type": "application/json",
+                "X-Query-Sequence": "building-comfort"
+              }
             }
           }
         }
+      },
+      "batchEndpoint": "/reaction/batch",
+      "adaptive": {
+        "minBatchSize": 10,
+        "maxBatchSize": 1000,
+        "maxWaitMs": 50,
+        "windowMs": 5000
       }
-    },
-    "batchEndpoint": "/reaction/batch",
-    "adaptive": {
-      "adaptiveMinBatchSize": 10,
-      "adaptiveMaxBatchSize": 1000,
-      "adaptiveBatchTimeoutMs": 50,
-      "adaptiveWindowSize": 5
     }
   },
   {
-    "kind": "http",
-    "id": "building-comfort-floor-agg-out",
-    "autoStart": true,
-    "recoveryPolicy": "auto_skip_gap",
-    "queries": [
+    "name": "building-comfort-floor-agg-out",
+    "kind": "drasi.network/http-reaction",
+    "inputs": [
       "building-comfort-floor-agg"
     ],
-    "baseUrl": "http://localhost:9002",
-    "timeoutMs": 60000,
-    "outputTemplates": {
-      "routes": {
-        "building-comfort-floor-agg": {
-          "added": {
-            "method": "POST",
-            "url": "/reaction",
-            "headers": {
-              "Content-Type": "application/json",
-              "X-Query-Sequence": "building-comfort-floor-agg"
-            }
-          },
-          "updated": {
-            "method": "POST",
-            "url": "/reaction",
-            "headers": {
-              "Content-Type": "application/json",
-              "X-Query-Sequence": "building-comfort-floor-agg"
-            }
-          },
-          "deleted": {
-            "method": "POST",
-            "url": "/reaction",
-            "headers": {
-              "Content-Type": "application/json",
-              "X-Query-Sequence": "building-comfort-floor-agg"
+    "config": {
+      "baseUrl": "http://localhost:9002",
+      "timeoutMs": 60000,
+      "outputTemplates": {
+        "routes": {
+          "building-comfort-floor-agg": {
+            "added": {
+              "method": "POST",
+              "url": "/reaction",
+              "headers": {
+                "Content-Type": "application/json",
+                "X-Query-Sequence": "building-comfort-floor-agg"
+              }
+            },
+            "updated": {
+              "method": "POST",
+              "url": "/reaction",
+              "headers": {
+                "Content-Type": "application/json",
+                "X-Query-Sequence": "building-comfort-floor-agg"
+              }
+            },
+            "deleted": {
+              "method": "POST",
+              "url": "/reaction",
+              "headers": {
+                "Content-Type": "application/json",
+                "X-Query-Sequence": "building-comfort-floor-agg"
+              }
             }
           }
         }
+      },
+      "batchEndpoint": "/reaction/batch",
+      "adaptive": {
+        "minBatchSize": 10,
+        "maxBatchSize": 1000,
+        "maxWaitMs": 50,
+        "windowMs": 5000
       }
-    },
-    "batchEndpoint": "/reaction/batch",
-    "adaptive": {
-      "adaptiveMinBatchSize": 10,
-      "adaptiveMaxBatchSize": 1000,
-      "adaptiveBatchTimeoutMs": 50,
-      "adaptiveWindowSize": 5
     }
   }
 ]

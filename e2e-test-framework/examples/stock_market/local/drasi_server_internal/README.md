@@ -42,17 +42,19 @@ Uses `StockTradeDataGenerator` with:
 
 While the test is running, you can interact with various endpoints:
 
-### drasi-lib instance Management (Internal Only)
+### drasi-lib instance (Internal Only)
 ```bash
-# Get instance status
-curl http://localhost:8080/api/drasi_lib_instances/internal-stock-market-server
+# Get instance state
+curl http://localhost:63123/api/test_runs/drasi_server_dev_repo.stock_market.test_run_001/drasi_lib_instances/internal-drasi-server
 
-# Start all components
-curl -X POST http://localhost:8080/api/drasi_lib_instances/internal-stock-market-server/start
-
-# Stop all components
-curl -X POST http://localhost:8080/api/drasi_lib_instances/internal-stock-market-server/stop
+# Get the live instance's running status
+curl http://localhost:63123/api/test_runs/drasi_server_dev_repo.stock_market.test_run_001/drasi_lib_instances/internal-drasi-server/runtime
 ```
+
+The instance is configured by the graph definition in `config.json`
+(`drasi_lib_instances[].config.definition`); change the definition to change
+its components. Query results leave it only through its application reaction,
+which the `stock-market` test reaction reads.
 
 ### Source Control
 ```bash

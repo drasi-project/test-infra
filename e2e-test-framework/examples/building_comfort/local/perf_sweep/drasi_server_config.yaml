@@ -6,8 +6,10 @@
 # settings, which matters because RecordCount is the only stop trigger kind
 # available (an over-estimate hangs the run until TIMEOUT_SECS).
 #
-# The source `id` is rewritten by run_sweep.sh when ADAPTIVE=1, because the
-# adaptive dispatcher derives its endpoint path from `source_id`.
+# The source has a fixed `id`, because the test framework's Http dispatchers
+# post to /sources/<source id>/events (run_sweep.sh sets their `endpoint` or
+# `source_id` to it). The plugins directory must hold the query plugin
+# (drasi-transformer-query) beside the HTTP source and reaction plugins.
 
 apiVersion: drasi.io/v1
 host: "0.0.0.0"
@@ -23,54 +25,55 @@ plugins:
   - ref: reaction/log
 
 instances:
-  - id: building-comfort-perf-sweep
-    sources:
-      - kind: http
-        id: facilities-db
-        autoStart: true
-        host: "0.0.0.0"
-        port: 9000
-        timeoutMs: 60000
-
-    queries:
-      - id: building-comfort
-        autoStart: true
-        queryLanguage: Cypher
-        sources:
-          - sourceId: facilities-db
-        query: |
-          MATCH (r:Room)
-          RETURN elementId(r) AS RoomId,
-                 r.temperature AS Temperature,
-                 r.humidity AS Humidity,
-                 r.co2 AS Co2
-
-    reactions:
-      - kind: http
-        id: building-comfort-out
-        autoStart: true
-        queries:
-          - building-comfort
-        baseUrl: "http://localhost:9001"
-        timeoutMs: 60000
-        outputTemplates:
-          routes:
-            building-comfort:
-              added:
-                method: POST
-                url: "/reaction"
-                headers:
-                  Content-Type: "application/json"
-                  X-Query-Sequence: "building-comfort"
-              updated:
-                method: POST
-                url: "/reaction"
-                headers:
-                  Content-Type: "application/json"
-                  X-Query-Sequence: "building-comfort"
-              deleted:
-                method: POST
-                url: "/reaction"
-                headers:
-                  Content-Type: "application/json"
-                  X-Query-Sequence: "building-comfort"
+  - definition:
+      version: 1
+      instance:
+        id: building-comfort-perf-sweep
+        allowExternalComponentIds: true
+      sources:
+        facilities-db:
+          kind: drasi.network/http-source
+          id: 20000000-0000-4000-8000-000000000001
+          config:
+            host: 127.0.0.1
+            port: 9000
+            timeoutMs: 60000
+      transformers:
+        building-comfort:
+          kind: drasi.query/indexed
+          inputs: [facilities-db]
+          config:
+            query: |
+              MATCH (r:Room)
+              RETURN elementId(r) AS RoomId,
+                     r.temperature AS Temperature,
+                     r.humidity AS Humidity,
+                     r.co2 AS Co2
+      reactions:
+        building-comfort-out:
+          kind: drasi.network/http-reaction
+          inputs: [building-comfort]
+          config:
+            baseUrl: http://localhost:9001
+            timeoutMs: 60000
+            outputTemplates:
+              routes:
+                building-comfort:
+                  added:
+                    method: POST
+                    url: /reaction
+                    headers:
+                      Content-Type: application/json
+                      X-Query-Sequence: building-comfort
+                  updated:
+                    method: POST
+                    url: /reaction
+                    headers:
+                      Content-Type: application/json
+                      X-Query-Sequence: building-comfort
+                  deleted:
+                    method: POST
+                    url: /reaction
+                    headers:
+                      Content-Type: application/json
+                      X-Query-Sequence: building-comfort

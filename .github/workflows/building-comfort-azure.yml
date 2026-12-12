@@ -82,7 +82,7 @@ on:
           - "50000"
         default: "10000"
       query_tuning:
-        description: "Query capacity: priorityQueueCapacity (drives priority/dispatch/bootstrap buffers)."
+        description: "Query capacity: the capacity of each query's input pipes (its reactions' input pipes get a tenth)."
         type: choice
         options:
           - "1000"
@@ -90,11 +90,11 @@ on:
           - "100000"
         default: "10000"
       persist_index:
-        description: "Use the built-in RocksDB persistent index (persistIndex)."
+        description: "Keep the queries' indexes in a durable RocksDB store (base/drasi_server.persist_index.yaml)."
         type: boolean
         default: false
       state_store:
-        description: "Use the redb plugin state store (stateStore)."
+        description: "Keep the sources' and reactions' state in a durable RocksDB store (base/drasi_server.state_store.yaml)."
         type: boolean
         default: false
       bootstrap_size:

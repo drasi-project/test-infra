@@ -105,7 +105,8 @@ impl ReactionOutputHandler for HttpReactionHandler {
     async fn init(&self) -> anyhow::Result<Receiver<ReactionHandlerMessage>> {
         log::debug!("Initializing HttpReactionHandler");
 
-        if let Ok(mut status) = self.status.try_write() {
+        {
+            let mut status = self.status.write().await;
             match *status {
                 ReactionHandlerStatus::Uninitialized => {
                     let (handler_tx_channel, handler_rx_channel) = tokio::sync::mpsc::channel(100);
@@ -135,15 +136,14 @@ impl ReactionOutputHandler for HttpReactionHandler {
                     anyhow::bail!("Handler in Error state");
                 }
             }
-        } else {
-            anyhow::bail!("Could not acquire status lock");
         }
     }
 
     async fn start(&self) -> anyhow::Result<()> {
         log::debug!("Starting HttpReactionHandler");
 
-        if let Ok(mut status) = self.status.try_write() {
+        {
+            let mut status = self.status.write().await;
             match *status {
                 ReactionHandlerStatus::Uninitialized => {
                     anyhow::bail!("Can't Start Handler, Handler Uninitialized");
@@ -161,15 +161,14 @@ impl ReactionOutputHandler for HttpReactionHandler {
                     anyhow::bail!("Handler in Error state");
                 }
             }
-        } else {
-            anyhow::bail!("Could not acquire status lock");
         }
     }
 
     async fn pause(&self) -> anyhow::Result<()> {
         log::debug!("Pausing HttpReactionHandler");
 
-        if let Ok(mut status) = self.status.try_write() {
+        {
+            let mut status = self.status.write().await;
             match *status {
                 ReactionHandlerStatus::Uninitialized => {
                     anyhow::bail!("Can't Pause Handler, Handler Uninitialized");
@@ -186,15 +185,14 @@ impl ReactionOutputHandler for HttpReactionHandler {
                     anyhow::bail!("Handler in Error state");
                 }
             }
-        } else {
-            anyhow::bail!("Could not acquire status lock");
         }
     }
 
     async fn stop(&self) -> anyhow::Result<()> {
         log::debug!("Stopping HttpReactionHandler");
 
-        if let Ok(mut status) = self.status.try_write() {
+        {
+            let mut status = self.status.write().await;
             match *status {
                 ReactionHandlerStatus::Uninitialized => {
                     anyhow::bail!("Handler not initialized, current status: Uninitialized");
@@ -209,8 +207,6 @@ impl ReactionOutputHandler for HttpReactionHandler {
                     anyhow::bail!("Handler in Error state");
                 }
             }
-        } else {
-            anyhow::bail!("Could not acquire status lock");
         }
     }
 
@@ -234,14 +230,7 @@ async fn http_instance_thread(
 
     // Wait for the handler to be started
     loop {
-        let current_status = {
-            if let Ok(status) = status.try_read() {
-                *status
-            } else {
-                log::warn!("Could not acquire status lock while waiting to start");
-                continue;
-            }
-        };
+        let current_status = *status.read().await;
 
         match current_status {
             ReactionHandlerStatus::Running => break,

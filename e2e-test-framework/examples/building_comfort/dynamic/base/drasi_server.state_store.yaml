@@ -1,23 +1,17 @@
 # Drasi Server config for the building_comfort DYNAMIC test driver —
 # STATE STORE profile.
 #
-# Same as drasi_server.empty.yaml but with an instance-level redb state store.
-# The state store persists plugin runtime state (source positions, bootstrap
-# state, etc.) so it survives restarts. Only `kind: redb` is supported by the
-# server today. This is an instance-level setting and is NOT REST-creatable, so
-# it must live in the server config file.
-#
-# The state store file is written to ./data/state.redb relative to the server's
-# working directory (the driver runs the server from WORK_DIR, so it lands in
-# scratch). Sources/queries/reactions are still applied dynamically via the
-# admin REST API. Results (determinism SHAs) must not change vs standard.
+# Same as drasi_server.empty.yaml, but the definition declares the durable store
+# `durable` (built-in RocksDB) and keeps the sources' and reactions' state in it
+# (`defaults.storage`), so it survives restarts.
+# Queries keep their indexes in memory. Results (determinism SHAs) must not
+# change vs standard.
 
 apiVersion: drasi.io/v1
 host: "0.0.0.0"
 port: 8080
 logLevel: info
 persistConfig: false
-
 autoInstallPlugins: true
 # Disable cosign signature verification so locally-built plugins are loaded
 # without a signed lockfile (mirrors the static ci configs).
@@ -28,14 +22,26 @@ plugins:
   - ref: reaction/grpc
   - ref: reaction/http
   - ref: reaction/log
+  # The Server's live view (probe_query_results) is an SSE reaction.
+  - ref: reaction/sse
 
-# No sources / queries / reactions: applied dynamically via the REST API.
+# One instance whose definition declares no components: the driver applies them
+# through the REST API. The HTTP source has a fixed `id`, because the
+# framework's Http dispatcher posts to /sources/<source id>/events.
 instances:
-  - id: building-comfort-dynamic
-    stateStore:
-      kind: redb
-      path: ./data/state.redb
-
-    sources: []
-    queries: []
-    reactions: []
+  - definition:
+      version: 1
+      instance:
+        id: building-comfort-dynamic
+        allowExternalComponentIds: true
+      defaults:
+        storage:
+          sources: durable
+          reactions: durable
+      storage:
+        # The built-in RocksDB index provider, under ./data relative to the
+        # server's working directory (the driver runs the server from WORK_DIR).
+        durable:
+          kind: drasi.rocksdb/indexes
+          config:
+            path: ./data/durable

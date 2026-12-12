@@ -3,11 +3,12 @@
 End-to-end test that drives an **external Drasi Server** over HTTP webhooks
 instead of gRPC.
 
-The default Server configuration uses `drasi.network/http-source` and
-`drasi.network/http-sink` in the hosting DrasiLib instance's ComputationGraph.
-It keeps the same source/query identities and webhook protocols without legacy
-Source/Reaction adapters. The generator supplies initial state as ordinary
-inserts, so query bootstrap is explicitly disabled.
+The Server configuration is one graph definition: a `drasi.network/http-source`,
+two `drasi.query/indexed` queries and two `drasi.network/http-reaction`
+reactions. The source has a fixed `id`, because the test framework's `Http`
+dispatcher posts to `/sources/<source id>/events` (its `endpoint` in
+`config.json`). The generator supplies initial state as ordinary inserts, so the
+queries declare `bootstrap: none`.
 
 ## What this test does
 
@@ -35,10 +36,11 @@ test-service --HTTP source--> Drasi Server --HTTP reaction--> test-service
 
 ## Prerequisites
 
-- A Server built against the matching drasi-core checkout and the independently
-  built `drasi-computation-source-http` and `drasi-computation-sink-http`
-  libraries. From drasi-core, run `make build-native-network-plugins`.
-  Native plugins are not rebuilt merely by rebuilding the Server.
+- A Server built against the matching drasi-core checkout, and the plugin
+  libraries `drasi-source-http`, `drasi-reaction-http` and the query plugin
+  `drasi-transformer-query`, built from that drasi-core (for example
+  `make build-local-plugins` in drasi-server). Rebuilding the Server alone does
+  not rebuild its plugins.
 - This repository buildable via `cargo build --release`.
 
 ## 1. Start the external Drasi Server
@@ -54,7 +56,7 @@ native libraries. Automatic registry installation is disabled in this profile.
 Drasi Server will:
 
 - Bind its admin API on `0.0.0.0:8080`.
-- Start the HTTP webhook source `facilities-db` on `0.0.0.0:9000`.
+- Start the HTTP webhook source `facilities-db` on `127.0.0.1:9000`.
 - Auto-start the `building-comfort` query.
 - Auto-start the `building-comfort-out` HTTP reaction, posting results to
   `http://localhost:9001/reaction`.
@@ -113,7 +115,7 @@ Client extension (or `curl`).
 
 - **Connection refused on 9000** &mdash; Drasi Server is not running or the
   HTTP source plugin failed to bind. Confirm the server logs show
-  `http source listening on 0.0.0.0:9000`.
+  `http source listening on 127.0.0.1:9000`.
 - **No reaction events received** &mdash; The reaction handler must be
   listening on port 9001 before Drasi Server starts pushing. The test
   service binds it as soon as the run starts; if the test service starts

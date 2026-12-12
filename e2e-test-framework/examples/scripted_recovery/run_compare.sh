@@ -99,10 +99,10 @@ count_probe() {
 }
 
 snapshot_probe() {
-    request "$ADMIN_URL/api/v1/instances/scripted-pause-comparison/queries/items/results" > "$WORK/snapshot-current.json" || return 1
+    request "$ADMIN_URL/api/v1/instances/scripted-pause-comparison/live/items/snapshot" > "$WORK/snapshot-current.json" || return 1
     jq -e --argjson count "$1" '
-        if .success != true or (.data | type) != "array" then error("Invalid snapshot")
-        else (.data | map(.Ordinal) | sort) == [range(1; $count + 1)] end
+        if type != "array" then error("Invalid snapshot")
+        else (map(.after.Ordinal) | sort) == [range(1; $count + 1)] end
     ' "$WORK/snapshot-current.json" >/dev/null
 }
 
@@ -171,7 +171,7 @@ prepare_config() {
         .data_store.test_repos[0].local_tests[0].description = "12000-change pause comparison" |
         .data_store.test_repos[0].local_tests[0].sources[0].source_change_generator.ignore_scripted_pause_commands = $ignored |
         .data_store.test_repos[0].local_tests[0].sources[0].source_change_dispatchers = [
-            {kind:"Grpc", host:"127.0.0.1", port:$source_port, source_id:"script-db",
+            {kind:"Grpc", host:"127.0.0.1", port:$source_port, source_id:"40000000-0000-4000-8000-000000000001",
              tls:false, batch_events:false, timeout_seconds:30},
             {kind:"JsonlFile", max_events_per_file:4000}] |
         .data_store.test_repos[0].local_tests[0].reactions = [{
@@ -185,7 +185,8 @@ prepare_config() {
         --arg endpoint "grpc://127.0.0.1:$REACTION_PORT" --argjson verify "$VERIFY_PLUGINS" \
         --argjson install "${AUTO_INSTALL_PLUGINS:-false}" \
         --arg registry "${DRASI_PLUGIN_REGISTRY:-}" --arg tag "${DRASI_PLUGIN_TAG:-}" '
-        .port=$admin | .instances[0].sources[0].port=$source | .instances[0].reactions[0].endpoint=$endpoint |
+        .port=$admin | .instances[0].definition.sources["script-db"].config.port=$source |
+        .instances[0].definition.reactions["items-out"].config.endpoint=$endpoint |
         .verifyPlugins=$verify | .autoInstallPlugins=$install |
         if $registry != "" then .pluginRegistry=$registry else . end |
         if $tag != "" then .plugins |= map(.ref += ":" + $tag) else . end
@@ -247,15 +248,15 @@ run_case() {
     collect_records "$storage/sources/script-db" '*.jsonl' |
         jq -s '[.[].payload.after.properties.ordinal]' > "$WORK/input-ordinals.json"
     collect_records "$storage/reactions/items" 'outputs*.jsonl' | jq -s '
-        [.[].payload.request_body | select(has("result")) | .result |
-            if .type != "ADD" or (.after.Ordinal | type) != "number"
+        [.[].payload.request_body | select(has("change")) | .change |
+            if .operation != "ADD" or (.after.Ordinal | type) != "number"
             then error("Unexpected result") else .after.Ordinal end]
     ' > "$WORK/delivered-ordinals.json"
     jq -e '. == [range(1;12001)]' "$WORK/input-ordinals.json" >/dev/null || fail 'Input sequence mismatch'
     jq -e '(sort) == [range(1;12001)]' "$WORK/delivered-ordinals.json" >/dev/null || fail 'Missing or duplicate delivery'
     jq -e '.reaction_observer.result_summary.reaction_invocation_count == 12000' \
         "$WORK/reaction-final.json" >/dev/null
-    jq '.data | sort_by(.Ordinal)' "$WORK/snapshot-final.json" > "$WORK/rows.json"
+    jq 'map(.after) | sort_by(.Ordinal)' "$WORK/snapshot-final.json" > "$WORK/rows.json"
         jq -n --arg mode "$mode" --argjson injected "$CRASH_INJECTED" \
                 '{passed:true, mode:$mode, input_count:12000, receiver_count:12000,
                     injected_crash:$injected, pending_query_work_confirmed:null}' > "$WORK/verdict.json"

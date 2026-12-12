@@ -3,10 +3,10 @@
 End-to-end test that drives an **external Drasi Server** with a synthetic
 building-hierarchy data stream over gRPC.
 
-The default Server configuration uses `drasi.network/grpc-source` and
-`drasi.network/grpc-sink` in the hosting DrasiLib instance's ComputationGraph.
-The source and reaction protobuf services, query text and identities are
-unchanged. The generator supplies initial inserts; no gRPC bootstrap is used.
+The Server configuration is one graph definition: a `drasi.network/grpc-source`,
+two `drasi.query/indexed` queries and two `drasi.network/grpc-reaction`
+reactions. The generator supplies initial inserts, so the queries declare
+`bootstrap: none`.
 
 ## What this test does
 
@@ -17,7 +17,7 @@ unchanged. The generator supplies initial inserts; no gRPC bootstrap is used.
    Server source named `facilities-db` listening on **localhost:50051**.
 3. Drasi Server runs the `building-comfort` continuous Cypher query
    (`MATCH (r:Room) RETURN ...`) and streams results back as
-   `drasi.v1.ReactionService` calls to the test service's gRPC reaction
+   `drasi.v1.ChangeService/ProcessChanges` calls to the test service's gRPC reaction
    handler at **0.0.0.0:50052**.
 4. The test service logs results and stops after **100,000** events
    (`stop_triggers.RecordCount`).
@@ -29,16 +29,17 @@ test-service  --gRPC source-->  Drasi Server  --gRPC reaction-->  test-service
 
 ## Prerequisites
 
-- A Server built against the matching drasi-core checkout and the independently
-  built `drasi-computation-source-grpc` and `drasi-computation-sink-grpc`
-  libraries. From drasi-core, run `make build-native-network-plugins`.
-  Rebuilding the Server alone does not rebuild its plugins.
+- A Server built against the matching drasi-core checkout, and the plugin
+  libraries `drasi-source-grpc`, `drasi-reaction-grpc` and the query plugin
+  `drasi-transformer-query`, built from that drasi-core (for example
+  `make build-local-plugins` in drasi-server). Rebuilding the Server alone does
+  not rebuild its plugins.
 - This repository's E2E test service buildable via `cargo build --release`.
 
 ## 1. Start the external Drasi Server
 
-Run from this folder with the matching local native libraries. This profile does
-not auto-install legacy plugins from a registry.
+Run from this folder with the matching local plugin libraries. This profile does
+not auto-install plugins from a registry.
 
 ```bash
 <path/to/drasi-server> --config drasi_server_config.yaml \
@@ -49,7 +50,7 @@ Drasi Server will:
 
 - Bind its admin API on `0.0.0.0:8080` (the test service uses a different
   port, see below).
-- Start the `facilities-db` gRPC source on `0.0.0.0:50051`.
+- Start the `facilities-db` gRPC source on `127.0.0.1:50051`.
 - Auto-start the `building-comfort` query.
 - Auto-start the `building-comfort-out` gRPC reaction, which connects to
   `grpc://localhost:50052`.
@@ -107,12 +108,10 @@ Client extension (or `curl`).
 
 - **Connection refused on 50051** &mdash; Drasi Server is not running or its
   source did not bind. Confirm the server logs show
-  `gRPC source listening on 0.0.0.0:50051`.
-- **No reaction events received** &mdash; Drasi Server's native gRPC sink
-  plugin retries connecting to `grpc://localhost:50052`. The test service
-  must be started so the gRPC reaction handler is listening before the
-  reaction plugin gives up its retries (see `connectionRetryAttempts` in
-  `drasi_server_config.yaml`).
+  `gRPC source listening on 127.0.0.1:50051`.
+- **No reaction events received** &mdash; Drasi Server's gRPC reaction
+  connects to `grpc://localhost:50052`. The test service must be started so
+  the gRPC reaction handler is listening; the graph retries a failed delivery.
 - **`address already in use: 8080`** &mdash; Either the test service or
   Drasi Server is already bound. Stop the other process or change one of
   their ports.

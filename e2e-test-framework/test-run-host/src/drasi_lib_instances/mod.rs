@@ -12,12 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{
+    collections::HashMap,
+    fmt,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex as SyncMutex, PoisonError},
+};
 
 use anyhow::Context;
 use derive_more::Debug;
-use drasi_lib::{computation::v1::InputEnvelope, ComponentId, DrasiLib, QueryConfig};
-use drasi_source_application::ApplicationSourceHandle;
+use drasi_host_sdk::{management::HostManagementResources, plugins::PluginLibrary, PluginRegistry};
+use drasi_lib::{
+    application::{
+        ApplicationContext, ApplicationReaction, ApplicationSource, ApplicationSourceHandle,
+    },
+    definition::{GraphDefinition, RoleSection, APPLICATION_KIND},
+    graph::{ConstructedComponent, InputEnvelope},
+    ComponentLogRuntime, DrasiLib, LogPolicy,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use utoipa::ToSchema;
@@ -31,9 +43,6 @@ use test_data_store::{
         TestRunDrasiLibInstanceStorage, TestRunId,
     },
 };
-
-pub mod api_models;
-pub mod programmatic_api;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -176,16 +185,33 @@ impl fmt::Display for TestRunDrasiLibInstanceState {
     }
 }
 
+/// Capacity of each application source's input channel and each application
+/// reaction's output channel.
+const APPLICATION_CAPACITY: usize = 1000;
+
+/// How long a stop waits for the instance's component logging to drain.
+const LOGGING_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
+type SourceHandles = Arc<SyncMutex<HashMap<String, ApplicationSourceHandle>>>;
+type ReactionReceivers = Arc<SyncMutex<HashMap<String, mpsc::Receiver<InputEnvelope>>>>;
+
 /// Test run drasi-lib instance component.
+///
+/// The instance is configured by its graph definition. The test host supplies
+/// the definition's `application` sources and reactions: source dispatchers
+/// send changes to an application source, and reaction handlers read an
+/// application reaction's output, each by the component's name.
 #[derive(Debug)]
 pub struct TestRunDrasiLibInstance {
     pub definition: TestRunDrasiLibInstanceDefinition,
     #[debug(skip)]
     pub core: Arc<RwLock<Option<Arc<DrasiLib>>>>,
     #[debug(skip)]
-    pub source_handles: Arc<RwLock<HashMap<ComponentId, ApplicationSourceHandle>>>,
+    source_handles: SourceHandles,
     #[debug(skip)]
-    pub reaction_receivers: Arc<RwLock<HashMap<ComponentId, mpsc::Receiver<InputEnvelope>>>>,
+    reaction_receivers: ReactionReceivers,
+    #[debug(skip)]
+    logging: SyncMutex<Option<ComponentLogRuntime>>,
     pub state: Arc<RwLock<TestRunDrasiLibInstanceState>>,
     pub storage: TestRunDrasiLibInstanceStorage,
     pub id: TestRunDrasiLibInstanceId,
@@ -206,8 +232,9 @@ impl TestRunDrasiLibInstance {
             id: definition.id.clone(),
             definition,
             core: Arc::new(RwLock::new(None)),
-            source_handles: Arc::new(RwLock::new(HashMap::new())),
-            reaction_receivers: Arc::new(RwLock::new(HashMap::new())),
+            source_handles: Arc::default(),
+            reaction_receivers: Arc::default(),
+            logging: SyncMutex::new(None),
             state: Arc::new(RwLock::new(TestRunDrasiLibInstanceState::Uninitialized)),
             storage,
             lifecycle_tx,
@@ -215,7 +242,7 @@ impl TestRunDrasiLibInstance {
         }
     }
 
-    /// Start this drasi-lib instance.
+    /// Build this drasi-lib instance from its graph definition and start it.
     pub async fn start(&self) -> anyhow::Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
         let current = self.state.read().await.clone();
@@ -229,114 +256,107 @@ impl TestRunDrasiLibInstance {
 
         let config = self.definition.effective_config();
         let configured = async {
-        let query_plugin = drasi_host_sdk::computation::NativePlugin::from_definition(
-            drasi_computation_transformer_query::plugin()?,
-        ).context("registering the embedded native query plugin")?;
-        let mut owner = self.core.write().await;
-        let core = Arc::new(
-            DrasiLib::builder()
-                .with_id(self.id.to_string())
-                .with_allow_external_component_ids(true)
-                .with_query_factory(query_plugin.query_factory()?)
-                .build()
-                .await?,
-        );
-        *owner = Some(core.clone());
-        drop(owner);
-        for source_config in &config.sources {
-            if source_config.kind != "application" {
-                anyhow::bail!(
-                    "Unsupported drasi-lib instance source kind '{}' for source '{}' (only 'application' is supported)",
-                    source_config.kind,
-                    source_config.name
-                );
-            }
-            let options = if source_config.config.is_null() {
-                serde_json::json!({})
-            } else {
-                source_config.config.clone()
+            let definition: GraphDefinition = serde_json::from_value(config.definition.clone())
+                .context("invalid drasi-lib instance graph definition")?;
+            // The host process has its own logger, so the instance's component
+            // logging is composed here rather than installed process-wide.
+            let logging = match &config.log_level {
+                Some(level) => ComponentLogRuntime::new(LogPolicy::new(level)?)?,
+                None => drasi_lib::init_component_logging()?,
             };
-            let handle = Self::add_native_application_source(
-                &core,
-                &self.id.to_string(),
-                source_config.id.clone(),
-                source_config.name.clone(),
-                &options,
-                source_config.auto_start,
-            ).await?;
-            self.source_handles
-                .write()
-                .await
-                .insert(source_config.id.clone(), handle);
+            *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging.clone());
+            let core = Arc::new(
+                self.builder(definition)?
+                    .with_component_logging(logging)
+                    .build()
+                    .await?,
+            );
+            *self.core.write().await = Some(core.clone());
+            self.storage
+                .write_instance_config(&serde_json::to_value(&config)?)
+                .await?;
+            core.start().await?;
+            Ok::<_, anyhow::Error>(())
         }
-
-        for query_config in &config.queries {
-            let defaults = programmatic_api::query_config_from_request(
-                query_config.id.clone(),
-                query_config.name.clone(),
-                query_config.query.clone(),
-                query_config.inputs.clone(),
-                query_config.auto_start,
-            )?;
-            let mut options = serde_json::to_value(&defaults)?;
-            if let Some(overrides) = query_config.config.as_object() {
-                options
-                    .as_object_mut()
-                    .context("QueryConfig must serialize as an object")?
-                    .extend(overrides.clone());
-            } else if !query_config.config.is_null() {
-                anyhow::bail!("Query options must be an object: {}", query_config.name);
-            }
-            let mut query: QueryConfig = serde_json::from_value(options)
-                .with_context(|| format!("Invalid query config: {}", query_config.name))?;
-            query.id = defaults.id;
-            query.query = defaults.query;
-            query.auto_start = defaults.auto_start;
-            query.inputs = defaults.inputs;
-            Self::add_native_query(&core, query).await?;
-        }
-
-        for reaction_config in &config.reactions {
-            if reaction_config.kind != "application" {
-                anyhow::bail!(
-                    "Unsupported drasi-lib instance reaction kind '{}' for reaction '{}' (only 'application' is supported)",
-                    reaction_config.kind,
-                    reaction_config.name
-                );
-            }
-            let properties = if reaction_config.config.is_null() {
-                serde_json::json!({})
-            } else {
-                reaction_config.config.clone()
-            };
-            let receiver = Self::add_native_application_reaction(
-                &core,
-                reaction_config.id.clone(),
-                reaction_config.name.clone(),
-                &reaction_config.queries,
-                reaction_config.auto_start,
-                &properties,
-            ).await?;
-            self.reaction_receivers
-                .write()
-                .await
-                .insert(reaction_config.id.clone(), receiver);
-        }
-
-        self.storage
-            .write_instance_config(&serde_json::to_value(&config)?)
-            .await?;
-        core.start().await?;
-        Ok::<_, anyhow::Error>(())
-        }.await;
+        .await;
         if let Err(error) = configured {
-            *self.state.write().await = TestRunDrasiLibInstanceState::Error(error.to_string());
+            *self.state.write().await = TestRunDrasiLibInstanceState::Error(format!("{error:#}"));
+            if self.core.read().await.is_none() {
+                let logging = self
+                    .logging
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(logging) = logging {
+                    if let Err(cleanup) = logging.shutdown(LOGGING_SHUTDOWN).await {
+                        log::warn!(
+                            "drasi-lib instance {} logging cleanup failed: {cleanup}",
+                            self.id
+                        );
+                    }
+                }
+            }
             return Err(error);
         }
         *self.state.write().await = TestRunDrasiLibInstanceState::Running;
         self.lifecycle_tx
             .drasi_lib_instance_started(self.id.clone());
         Ok(())
+    }
+
+    /// A builder seeded from `definition`, with the query plugin's kinds and a
+    /// constructor for each application source and reaction.
+    fn builder(&self, definition: GraphDefinition) -> anyhow::Result<drasi_lib::DrasiLibBuilder> {
+        let capacity = NonZeroUsize::new(APPLICATION_CAPACITY).context("application capacity")?;
+        let mut builder = DrasiLib::builder().with_id(self.id.to_string());
+        for section in RoleSection::ALL {
+            for (name, entry) in definition.section(section) {
+                if entry.kind != APPLICATION_KIND {
+                    continue;
+                }
+                builder = match section {
+                    RoleSection::Sources => {
+                        let (handles, key) = (self.source_handles.clone(), name.clone());
+                        builder.with_application_component(name, move |context: ApplicationContext| {
+                            let (source, handle) = ApplicationSource::channel_for(&context, capacity)?;
+                            handles
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(key.clone(), handle);
+                            Ok(ConstructedComponent::source(Box::new(source)))
+                        })
+                    }
+                    RoleSection::Reactions => {
+                        let (receivers, key) = (self.reaction_receivers.clone(), name.clone());
+                        builder.with_application_component(name, move |context: ApplicationContext| {
+                            let (reaction, receiver) =
+                                ApplicationReaction::channel_for(&context, capacity)?;
+                            receivers
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(key.clone(), receiver);
+                            Ok(ConstructedComponent::reaction(Box::new(reaction)))
+                        })
+                    }
+                    _ => anyhow::bail!(
+                        "Unsupported application component '{name}' in {}: the test host supplies application sources and reactions only",
+                        section.key()
+                    ),
+                };
+            }
+        }
+        let mut plugins = PluginRegistry::new();
+        plugins.register_plugin(PluginLibrary::from_definition(
+            drasi_transformer_query::plugin()?,
+        )?)?;
+        let resources = HostManagementResources::new(
+            &plugins,
+            drasi_transformer_query::default_middleware_registry(),
+        )?;
+        Ok(builder
+            .with_component_factories(plugins.factory_registry()?)
+            .with_management_resources(Arc::new(resources))
+            .with_definition(definition))
     }
 
     /// Stop this drasi-lib instance.
@@ -352,8 +372,22 @@ impl TestRunDrasiLibInstance {
             }
         }
         *instance = None;
-        self.source_handles.write().await.clear();
-        self.reaction_receivers.write().await.clear();
+        let logging = self
+            .logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(logging) = logging {
+            logging.shutdown(LOGGING_SHUTDOWN).await?;
+        }
+        self.source_handles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.reaction_receivers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         *self.state.write().await = TestRunDrasiLibInstanceState::Stopped;
         self.lifecycle_tx
             .drasi_lib_instance_stopped(self.id.clone());
@@ -382,43 +416,31 @@ impl TestRunDrasiLibInstance {
         })
     }
 
-    /// Get an application source handle by source name.
-    pub async fn get_source_handle(
-        &self,
-        id: &ComponentId,
-    ) -> anyhow::Result<ApplicationSourceHandle> {
+    /// The input handle of the application source named `name`.
+    pub async fn get_source_handle(&self, name: &str) -> anyhow::Result<ApplicationSourceHandle> {
         self.source_handles
-            .read()
-            .await
-            .get(id)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("drasi-lib instance source handle not found: {id}"))
-    }
-
-    /// Transfer the application's native reaction receiver to its one consumer.
-    pub async fn take_reaction_receiver(
-        &self,
-        id: &ComponentId,
-    ) -> anyhow::Result<mpsc::Receiver<InputEnvelope>> {
-        let _lifecycle = self.lifecycle.lock().await;
-        self.reaction_receivers
-            .write()
-            .await
-            .remove(id)
             .ok_or_else(|| {
-                anyhow::anyhow!("reaction receiver '{id}' is unavailable or already taken")
+                anyhow::anyhow!("drasi-lib instance application source not found: {name}")
             })
     }
 
-    async fn with_core<F, Fut, T>(&self, f: F) -> anyhow::Result<T>
-    where
-        F: FnOnce(Arc<DrasiLib>) -> Fut,
-        Fut: std::future::Future<Output = anyhow::Result<T>>,
-    {
-        let core = self
-            .get_drasi_lib()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("drasi-lib instance is not running"))?;
-        f(core).await
+    /// Transfer the output of the application reaction named `name` to its one
+    /// consumer.
+    pub async fn take_reaction_receiver(
+        &self,
+        name: &str,
+    ) -> anyhow::Result<mpsc::Receiver<InputEnvelope>> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.reaction_receivers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name)
+            .ok_or_else(|| {
+                anyhow::anyhow!("reaction receiver '{name}' is unavailable or already taken")
+            })
     }
 }

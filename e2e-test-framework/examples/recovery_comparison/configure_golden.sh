@@ -9,13 +9,14 @@ api="$5"
 work="$(cd "$(dirname "$config")" && pwd)"
 golden="$(cd "$golden" && pwd)"
 
-jq -e --argjson selected "$selected" '([.[].id] | sort) == ($selected | sort)' "$queries" >/dev/null
+jq -e --argjson selected "$selected" '([.[].name] | sort) == ($selected | sort)' "$queries" >/dev/null
 jq -e -n --slurpfile config "$config" --slurpfile queries "$queries" --slurpfile workload "$golden/workload.json" '
     def logical_sources: map(del(.source_change_dispatchers)) | sort_by(.test_source_id);
     $workload[0].schema_version == 1 and
     $workload[0].normalization == "full-row-multiset-v1" and
     ($workload[0].sources | logical_sources) == ($config[0].data_store.test_repos[0].local_tests[0].sources | logical_sources) and
-    $workload[0].queries == $queries[0]
+    ($workload[0].queries | map({id, query, inputs})) ==
+        ($queries[0] | map({id: .name, query: .config.query, inputs}))
 ' >/dev/null || { printf 'Golden workload does not match this run.\n' >&2; exit 1; }
 
 fingerprint="$(jq -cS . "$golden/workload.json" | shasum -a 256 | awk '{print $1}')"
@@ -29,13 +30,14 @@ jq -e --arg fingerprint "$fingerprint" --argjson selected "$selected" '
 handler_queries='[]'
 http_queries='[]'
 while IFS= read -r query; do
-    id="$(printf '%s' "$query" | jq -r .id)"
-    query_fingerprint="$(printf '%s\n' "$query" | jq -cS . | shasum -a 256 | awk '{print $1}')"
-    jq -e --arg id "$id" --arg fingerprint "$query_fingerprint" '
+    id="$(printf '%s' "$query" | jq -r .name)"
+    # The workload check above matched this query with the golden's; the golden
+    # keeps its own configuration fingerprint.
+    jq -e --arg id "$id" '
         [.queries[] | select(.query_id == $id)] | length == 1 and
-                .[0].config_fingerprint == $fingerprint and
                 (.[0].identity_contract == null or .[0].identity_contract == "grpc-query-sequence-row-operation-v1")
     ' "$baseline" >/dev/null
+    query_fingerprint="$(jq -r --arg id "$id" '.queries[] | select(.query_id == $id) | .config_fingerprint' "$baseline")"
     contract="$(jq -c --arg id "$id" '.queries[] | select(.query_id == $id) | .identity_contract' "$baseline")"
     transport="$(jq -er --arg id "$id" '
         [.data_store.test_repos[0].local_tests[0].reactions[] | select(.test_reaction_id == $id) | .output_handler.kind] |
@@ -53,7 +55,7 @@ while IFS= read -r query; do
                     identity_contract:$contract,
                     identity_pointer:(if $contract == null then null else "/payload/headers/x-drasi-producer-key" end),
           query_id_pointer:"/payload/request_body/query_id", payload_pointer:$payload_pointer,
-          snapshot_url:($api + "/queries/" + ($id | @uri) + "/results")}]
+          snapshot_url:($api + "/live/" + ($id | @uri) + "/snapshot")}]
     ')"
 done < <(jq -c '.[]' "$queries")
 

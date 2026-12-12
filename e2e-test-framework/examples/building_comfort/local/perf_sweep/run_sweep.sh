@@ -114,7 +114,7 @@ jq \
               url: "http://localhost",
               port: 9000,
               timeout_seconds: 60,
-              source_id: "facilities-db",
+              source_id: "20000000-0000-4000-8000-000000000001",
               adaptive_enabled: true,
               batch_events: ($batch_events == 1),
               batch_size: $batch_size,
@@ -125,6 +125,7 @@ jq \
               kind: "Http",
               url: "http://localhost",
               port: 9000,
+              endpoint: "/sources/20000000-0000-4000-8000-000000000001/events",
               timeout_seconds: 60,
               batch_events: false
             }
@@ -143,9 +144,8 @@ jq \
     )
 ' config.base.json > "$GEN" || { echo "failed to generate config" >&2; exit 1; }
 
-# The adaptive dispatcher POSTs to /sources/<source_id>/events[/batch]; the
-# standard one uses the plugin's default route. Keep the server's source id
-# aligned either way.
+# Both dispatchers POST to /sources/<source id>/events[/batch], the fixed `id` of
+# the server's source in drasi_server_config.yaml.
 export AUTO_DRASI_SERVER="${AUTO_DRASI_SERVER:-1}"
 
 source "$SCRIPT_DIR/../_local_runner.sh"

@@ -8,30 +8,17 @@ edition = "2021"
 tonic-prost-build = "0.14"
 
 [dependencies]
-# Drasi core library (all middleware, using system libjq instead of bundled-jq)
-drasi-lib = { path = "../../../drasi-core/lib", features = [
-  "middleware-jq",
-  "middleware-decoder",
-  "middleware-map",
-  "middleware-parse-json",
-  "middleware-promote",
-  "middleware-relabel",
-  "middleware-unwind",
-] }
+# Drasi core library and its built-in application components
+drasi-lib = { path = "../../../drasi-core/lib" }
 
 # Core models (for SourceMiddlewareConfig and other shared types)
 drasi-core = { path = "../../../drasi-core/core" }
 drasi-core-types = { path = "../../../drasi-core/core-types", features = ["openapi"] }
 
-# Use the native query plugin through its validated in-process ABI.
+# The query plugin (`drasi.query/indexed`), registered in process through the Host SDK.
+# All middleware, using system libjq instead of bundled-jq.
 drasi-host-sdk = { path = "../../../drasi-core/components/host-sdk" }
-drasi-computation-transformer-query = { path = "../../../drasi-core/components/computation-plugins/transformers/query", features = ["middleware-jq"] }
-
-# Core reaction (used by the application API)
-drasi-reaction-application = { path = "../../../drasi-core/components/reactions/application" }
-
-# Application source (programmatic event injection into a hosted drasi-lib instance)
-drasi-source-application = { path = "../../../drasi-core/components/sources/application" }
+drasi-transformer-query = { path = "../../../drasi-core/components/transformers/query", features = ["middleware-jq"] }
 
 drasi-comms-abstractions = { path = "../infrastructure/comms-abstractions" }
 drasi-comms-dapr = { path = "../infrastructure/comms-dapr" }

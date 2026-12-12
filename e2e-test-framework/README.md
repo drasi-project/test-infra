@@ -127,7 +127,8 @@ sources:
       - kind: Http
         url: http://localhost
         port: 9000
-        source_id: drasi-source-id
+        # The Drasi Server source's component UUID (its `id` in the definition)
+        endpoint: /sources/20000000-0000-4000-8000-000000000001/events
         timeout_seconds: 60
 ```
 
@@ -719,7 +720,7 @@ source_change_dispatchers:
     url: http://localhost
     port: 9000
     endpoint: /api/changes           # Optional
-    source_id: drasi-source-id       # Required for Drasi
+    source_id: 20000000-0000-4000-8000-000000000001  # Adaptive only: the source's UUID
     timeout_seconds: 60              # Optional
     batch_events: false              # Optional
     adaptive_enabled: false          # Optional (adaptive batching)
@@ -731,8 +732,8 @@ source_change_dispatchers:
 |-------|------|---------|-------------|
 | `url` | string | Required | Base URL |
 | `port` | integer | Required | Port number |
-| `endpoint` | string | `/` | API endpoint path |
-| `source_id` | string | Required | Drasi source identifier |
+| `endpoint` | string | `/sources/<source>/events` | API endpoint path. A Drasi Server HTTP source accepts `/sources/<its component UUID>/events`. |
+| `source_id` | string | `test-source` | Adaptive dispatcher only: the source in its default endpoint. A Drasi Server source's component UUID. |
 | `timeout_seconds` | integer | 30 | Request timeout |
 | `batch_events` | boolean | false | Send events in batches |
 | `adaptive_enabled` | boolean | false | Enable adaptive batching |
@@ -748,7 +749,7 @@ source_change_dispatchers:
   - kind: Grpc
     host: localhost
     port: 50051
-    source_id: drasi-source-id       # Required
+    source_id: 20000000-0000-4000-8000-000000000001  # Required: the Drasi Server source's component UUID
     tls: false                       # Optional
     timeout_seconds: 30              # Optional
     batch_events: false              # Optional
@@ -784,13 +785,15 @@ source_change_dispatchers:
 
 #### DrasiLibInstanceChannel Dispatcher
 
-Sends changes to an embedded drasi-lib instance through an in-process channel:
+Sends changes to an `application` source of an embedded drasi-lib instance
+through an in-process channel. `source_name` is the source's name in the
+instance's definition:
 
 ```yaml
 source_change_dispatchers:
   - kind: DrasiLibInstanceChannel
     drasi_lib_instance_id: embedded-server
-    source_id: facilities-source
+    source_name: facilities-source
     buffer_size: 2048                # Optional
 ```
 
@@ -980,7 +983,7 @@ reactions:
     output_handler:
       kind: DrasiLibInstanceCallback
       drasi_lib_instance_id: embedded-server
-      reaction_id: drasi-reaction-id
+      reaction_name: comfort-alerts  # An application reaction in the definition
       callback_type: default         # Optional
 ```
 
@@ -996,7 +999,7 @@ reactions:
     output_handler:
       kind: DrasiLibInstanceChannel
       drasi_lib_instance_id: internal-drasi-lib
-      reaction_id: building-comfort-alerts
+      reaction_name: building-comfort-alerts
       buffer_size: 1024              # Default
       include_profiling: false       # Default; set true for a diagnostic run
 ```
@@ -1101,52 +1104,73 @@ reactions:
 
 An embedded `DrasiLib` instance runs inside `test-service`, not as a separate Drasi
 Server. Its test definition contains `test_drasi_lib_instance_id` and `config`
-with `sources`, `queries`, and `reactions`. For inline definitions, the location is
+with an optional `log_level` and the instance's graph `definition` (the DrasiLib
+graph definition format: `version: 1`, `sources`, `transformers`, `reactions`,
+...). For inline definitions, the location is
 `data_store.test_repos[].local_tests[].drasi_lib_instances[]`.
-The host currently supports `kind: application` sources and reactions; component
-entries use `id` and `config`, not `source_type`, `reaction_type`, or `properties`.
-See the [complete example configuration](examples/building_comfort/local/drasi_lib/config.json)
-for the component definitions and their channel connections.
+
+```yaml
+drasi_lib_instances:
+  - test_drasi_lib_instance_id: internal-drasi-lib
+    config:
+      log_level: info
+      definition:
+        version: 1
+        instance: {allowExternalComponentIds: true}
+        sources:
+          facilities-db: {kind: application}
+        transformers:
+          all-rooms:
+            kind: drasi.query/indexed
+            id: 10000000-0000-4000-8000-000000000101
+            bootstrap: none
+            inputs: [facilities-db]
+            config:
+              query: MATCH (r:Room) RETURN elementId(r) AS RoomId, r.temperature
+        reactions:
+          building-comfort-alerts:
+            kind: application
+            completion: accepted
+            inputs: [all-rooms]
+```
+
+The test host builds the instance from the definition at each start. Queries are
+transformers of the query plugin's kind, `drasi.query/indexed`, which the host
+registers in process. Query results leave the instance only through reactions.
+The host supplies the definition's `application` sources and reactions:
+`DrasiLibInstanceChannel` source dispatchers send changes to an application
+source, and `DrasiLibInstance*` output handlers read an application reaction, each
+by the component's name. An application component has no `id` in a definition,
+and an application reaction declares its `completion` (`accepted`). Other
+application roles (transformers, bootstrap providers, services) are refused.
+Application sources supply no starting state, so their queries declare
+`bootstrap: none`. A component that needs a stable UUID (for example a query
+whose `query_id` appears in hashed results) declares `id` with
+`instance.allowExternalComponentIds: true`.
+See the [complete example configuration](examples/building_comfort/local/drasi_lib/config.json).
 
 ### Single Embedded Runtime
 
-Embedded instances always use ComputationGraph, including builds without
-drasi-lib's default features. There is no engine feature or configuration opt-in.
-Application inputs and reactions are native graph nodes. Queries use the shared
-native pipeline builder, not Source/Reaction execution adapters or another query
-runtime. The embedded host no longer depends on the old plugin SDK/FFI or unused
-application/noop bootstrap crates.
-
-The source channel, query input and reaction pipes are bounded. Volatile input can
-buffer while its source is stopped, up to its capacity; no persistence is implied.
-Legacy `durability` source settings are rejected explicitly. Persistent application
-admission requires an actual native `SourceAdmission`/QoS binding, not a flag on
-this volatile test-host channel.
-
-Source/query/reaction `auto_start` values and application properties are retained
-by both initial configuration and the programmatic APIs. Queries and reactions
-can be declared before their upstream components. The graph resolves those
-connections when the missing components arrive, without re-adding the consumers.
-Native reaction connections in this host use bounded delivery; a query's
-`dispatch_mode` still controls its separate result-catalogue subscriptions, not
-these explicitly configured graph pipes.
+Application inputs and reactions are native graph nodes (`drasi_lib::application`).
+The source channel and reaction channel are bounded. Volatile input can buffer
+while its source is stopped, up to its capacity; no persistence is implied.
 
 Channel and callback-style test handlers share one owned native-envelope reader.
 Channel handlers preserve per-change JSON and optional profiling; callback-style
 handlers preserve whole-result batches. Pause retains input, full output
 backpressures, and stop wakes waits and joins the worker. A reaction receiver
-transfers exactly once. Updating an already transferred binding requires stopping
-its observer and explicitly deleting/recreating the reaction; it is not silently
-replaced underneath that reader.
+transfers exactly once per instance start.
 
-Instance owners are registered before startup. A failed start or cancelled stop
-retains the core for inspection and awaited cleanup. `Stopping` does not permit a
-fresh start; complete `stop` before restarting. Removal releases the registered
-owner only after shutdown succeeds, including cleanup after a failed start.
+Instance owners are registered before startup. A definition the instance refuses
+fails the start and leaves no core. A failed start after the core is built, or a
+cancelled stop, retains the core for inspection and awaited cleanup. `Stopping`
+does not permit a fresh start; complete `stop` before restarting. Removal
+releases the registered owner only after shutdown succeeds.
 
 The application input dispatcher validates a complete batch before accepting it,
 preserves nested properties, relation updates, CDC deletes and source event time,
-and then hands changes to the native source. Source event nanoseconds are
+and then hands changes to the native source. Element references use the source's
+name as their namespace. Source event nanoseconds are
 converted to the core's millisecond `effective_from`; query result timestamps
 still mean production time. Its bounded forwarding worker borrows the host only
 while resolving the source handle, not for the lifetime of the stream. Cancelled

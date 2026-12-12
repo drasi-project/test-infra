@@ -5,7 +5,7 @@ directory="$(mktemp -d "${TMPDIR:-/tmp}/golden-config-test.XXXXXX")"
 golden="$here/goldens/building-comfort-small-v1"
 config="$directory/config.json"
 queries="$directory/queries.json"
-jq '.queries' "$golden/workload.json" > "$queries"
+cp "$here/../building_comfort/dynamic/components/server/queries.json" "$queries"
 jq '{data_store:{test_repos:[{local_tests:[{sources:.sources, reactions:[.queries[] | {test_reaction_id:.id,output_handler:{kind:"Grpc"}}], completion_handlers:[{kind:"Sha256Determinism"},{kind:"Log"}]}]}]}}' "$golden/workload.json" > "$config"
 bash "$here/configure_golden.sh" "$config" "$queries" '["building-comfort","building-comfort-floor-agg"]' "$golden" http://localhost:8090/api/v1
 jq -e '.data_store.test_repos[0].local_tests[0].completion_handlers |
@@ -24,7 +24,7 @@ fi
 jq -e '.data_store.test_repos[0].local_tests[0].completion_handlers[1].queries |
     all(.[]; .identity_contract == "grpc-query-sequence-row-operation-v1" and .identity_pointer == "/payload/headers/x-drasi-producer-key")' "$config" >/dev/null
 golden="$here/goldens/building-comfort-small-v1"
-jq '.queries' "$golden/workload.json" > "$queries"
+cp "$here/../building_comfort/dynamic/components/server/queries.json" "$queries"
 jq '{data_store:{test_repos:[{local_tests:[{sources:.sources, reactions:[.queries[] | {test_reaction_id:.id,output_handler:{kind:"Grpc"}}], completion_handlers:[{kind:"Sha256Determinism"},{kind:"Log"}]}]}]}}' "$golden/workload.json" > "$config"
 bash "$here/configure_golden.sh" "$config" "$queries" '["building-comfort","building-comfort-floor-agg"]' "$golden" http://localhost:8090/api/v1
 jq -e '.data_store.test_repos[0].local_tests[0].completion_handlers[1] |

@@ -159,9 +159,12 @@ test completion the handler:
   one logger and one distinct reaction per configured query are required. Chunk
   files are numerically ordered and missing/repeated chunks are rejected.
 2. Reads a snapshot from `snapshot_path`, or fetches `snapshot_url` with a ten-second
-  request timeout. These options are mutually exclusive. API responses must
-  contain `success: true` and an array in `data`. Missing snapshot configuration
-  leaves state inconclusive; network/API errors are invalid comparisons.
+  request timeout. These options are mutually exclusive. A snapshot is a Drasi
+  Server live-view snapshot (`/api/v1/instances/<id>/live/<query>/snapshot`): a
+  JSON array of `ADD` changes whose `after` is a row. The Server reads it through
+  its own live-view (SSE) reaction, so its plugins directory must hold the SSE
+  reaction plugin. Missing snapshot configuration leaves state inconclusive;
+  network/API errors are invalid comparisons.
 3. Writes `recovery_capture.json` and `recovery_actual.json`, then compares the
   actual artifact to `baseline_path` with exactly-once, per-query ordered delivery checks.
 4. Writes `recovery_verdict.json`, including the run ID, enforcement mode, and full

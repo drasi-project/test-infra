@@ -21,14 +21,15 @@ class QualificationTests(unittest.TestCase):
             key: {"labels": ["FLOOR_ROOM"], "start_id": "floor", "end_id": key}
             for key in ("one", "two")
         }
+        # The live view's snapshots: JSON arrays of ADD changes.
         snapshots = {
-            QUERIES[0]: {"data": [
+            QUERIES[0]: [{"operation": "ADD", "after": row} for row in (
                 {"RoomId": "one", "Temperature": 10, "Humidity": 30, "Co2": 100},
                 {"RoomId": "two", "Temperature": 20, "Humidity": 40, "Co2": 200},
-            ]},
-            QUERIES[1]: {"data": [
-                {"FloorId": "floor", "AvgTemperature": 15, "MaxCo2": 200, "MinHumidity": 30, "RoomCount": 2},
-            ]},
+            )],
+            QUERIES[1]: [{"operation": "ADD", "after": {
+                "FloorId": "floor", "AvgTemperature": 15, "MaxCo2": 200, "MinHumidity": 30, "RoomCount": 2,
+            }}],
         }
         return snapshots, nodes, relations
 
@@ -37,14 +38,14 @@ class QualificationTests(unittest.TestCase):
 
     def test_duplicate_floor_rows_are_not_blessed_as_a_reference(self):
         snapshots, nodes, relations = self.model()
-        snapshots[QUERIES[1]]["data"] *= 2
+        snapshots[QUERIES[1]] *= 2
         with self.assertRaises(ValueError):
             verify_expected_snapshots(snapshots, nodes, relations)
 
     def test_matching_row_counts_do_not_hide_wrong_aggregates(self):
         for field, value in (("RoomCount", 1), ("AvgTemperature", 20), ("MaxCo2", 100), ("MinHumidity", 40)):
             snapshots, nodes, relations = self.model()
-            snapshots[QUERIES[1]]["data"][0][field] = value
+            snapshots[QUERIES[1]][0]["after"][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
                 verify_expected_snapshots(snapshots, nodes, relations)
 

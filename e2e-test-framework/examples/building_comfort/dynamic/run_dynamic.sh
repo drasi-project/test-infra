@@ -81,23 +81,25 @@
 #                         adaptive components (gRPC adaptive dispatcher
 #                         batch_size/batch_timeout_ms and HTTP adaptive source
 #                         adaptiveMax*); standard variants are left untouched.
-#   QUERY_TUNING          query capacity (priorityQueueCapacity): 1000|10000|
+#   QUERY_TUNING          query queue capacities: 1000|10000|
 #                         100000 (10000). Legacy low|medium|high still accepted.
-#                         Sets priorityQueueCapacity / dispatchBufferCapacity
-#                         on every server query component.
+#                         Sets the capacity of every server query's input
+#                         pipe (its input queue) and of every reaction's input
+#                         pipe (the query's output queue), `inputs[].pipe.capacity`.
 #                         Perf/backpressure only; results (determinism SHAs)
 #                         must not change. 10000 == server defaults.
-#   PERSIST_INDEX         true|false (false). Selects a base yaml with instance-
-#                         level persistIndex: true (built-in RocksDB index). The
-#                         driver also enables source WAL durability, since a
-#                         persistent query requires replay-capable sources.
-#   STATE_STORE           true|false (false). Selects a base yaml with an
-#                         instance-level redb stateStore. Independent of
-#                         PERSIST_INDEX — all four combinations have a committed
-#                         base yaml under base/. These are NOT REST-creatable.
-#   WAL_MAX_EVENTS        WAL retention cap when PERSIST_INDEX forces durability
-#                         on (500000). Must exceed the scenario's total events so
-#                         the default RejectIncoming policy never drops any.
+#   PERSIST_INDEX         true|false (false). Selects a base yaml whose definition
+#                         keeps the queries' indexes in the durable store
+#                         `durable` (built-in RocksDB). The driver also gives the
+#                         source a durable journal (`admission`) in that store, so
+#                         the queries' input can be replayed after a restart.
+#   STATE_STORE           true|false (false). Selects a base yaml whose definition
+#                         keeps the sources' and reactions' state in the durable
+#                         store `durable`. Independent of PERSIST_INDEX — all four
+#                         combinations have a committed base yaml under base/.
+#   WAL_MAX_EVENTS        capacity of the source's durable journal when
+#                         PERSIST_INDEX is on (500000). Must exceed the scenario's
+#                         total events so the journal never applies backpressure.
 #   BOOTSTRAP_SIZE        large-bootstrap preset: ""|10k|100k|1m (""=off). Scales
 #                         the building_comfort initial graph (delivered as op:"i"
 #                         inserts) to N rooms so bootstrap load time/throughput
@@ -188,17 +190,17 @@ SELECTED_QUERIES_JSON="[]"
 LOG_JSONL="${LOG_JSONL:-0}"
 SERVER_PROFILE_PERSIST_INDEX="${PERSIST_INDEX:-false}"
 SERVER_PROFILE_STATE_STORE="${STATE_STORE:-false}"
-# WAL retention cap used when PERSIST_INDEX forces source durability on. Must
-# exceed the total events this scenario emits so the default RejectIncoming
-# capacity policy never drops events.
+# Capacity of the source's durable journal (`admission`) when PERSIST_INDEX is
+# on. Must exceed the total events this scenario emits so the journal never
+# applies backpressure.
 WAL_MAX_EVENTS="${WAL_MAX_EVENTS:-500000}"
 # --- Failure-recovery crash injection (#70 phase one) ---
 # CRASH_INJECT selects a fault-injection mode:
 #   off   (default) — no injection; today's behaviour.
 #   drain — Option A: after the source finishes DISPATCHING all changes (ingress
 #           closed) but while the server is still draining/checkpointing, SIGKILL
-#           the drasi-server process and restart it WITHOUT wiping ./data, so WAL
-#           replay + checkpoint recovery run against the persisted state. No
+#           the drasi-server process and restart it WITHOUT wiping ./data, so
+#           journal replay + recovery run against the persisted state. No
 #           source reconnect is needed because dispatch is already complete.
 # Recovery requires persistence, so `drain` forces PERSIST_INDEX + STATE_STORE on
 # and patches persistConfig: true (so the server restores component definitions
@@ -231,9 +233,10 @@ CRASH_ALLOW_NO_PERSIST="${CRASH_ALLOW_NO_PERSIST:-0}"
 # catch-up is slow/bursty on the runner.
 CRASH_SETTLE_SECS="${CRASH_SETTLE_SECS:-90}"
 # Use the settle-based completion (wait for reaction counts to stop changing, then
-# probe /results and stop) even for a non-crash run. Lets a run whose stop triggers
-# are unreachable (e.g. a reduced change_count vs a 100k-calibrated RecordCount)
-# still finish and capture the results-API probe, symmetric with the crash run.
+# probe the live snapshots and stop) even for a non-crash run. Lets a run whose stop
+# triggers are unreachable (e.g. a reduced change_count vs a 100k-calibrated
+# RecordCount) still finish and capture the results probe, symmetric with the
+# crash run.
 USE_SETTLE="${USE_SETTLE:-0}"
 # --- Large-bootstrap presets (#78) ---
 # BOOTSTRAP_SIZE selects a preset that scales the building_comfort initial graph
@@ -303,7 +306,7 @@ MEM_MONITOR_PID=""
 # Background memory sampler (#78 1m-preset diagnostics). Large bootstrap presets
 # hold the ENTIRE initial-insert batch as one in-memory Vec before dispatching
 # (building_hierarchy/mod.rs send_initial_inserts()), and drasi-server keeps its
-# whole continuous-query state in memory (persistIndex/stateStore both false).
+# whole continuous-query state in memory (PERSIST_INDEX/STATE_STORE both false).
 # The 1m preset (2.21M bootstrap events, 1M rooms, 100k floor-agg groups) has
 # died on the CI runner (ubuntu-latest, 7GB RAM) with "The operation was
 # canceled" at ~6min (far under the 60min job timeout) and no error in our own
@@ -692,14 +695,11 @@ clamp_batch_for_bootstrap() {
     esac
 }
 
-# Map the QUERY_TUNING preset to server query capacity knobs applied to every
-# query component (priorityQueueCapacity / dispatchBufferCapacity).
-# These are perf/backpressure only, so all values must
-# yield identical determinism SHAs. QUERY_TUNING is the priorityQueueCapacity
-# (1000|10000|100000); each maps to a matching buffer tuple. 10000 matches the
-# drasi-server defaults (priorityQueueCapacity 10000, dispatchBufferCapacity
-# 1000), so it is effectively a no-op made explicit.
-# Legacy named presets (low|medium|high) are still accepted for back-compat.
+# Map the QUERY_TUNING preset to the pipe capacities around every query: its
+# input pipes (the former priorityQueueCapacity) and its reactions' input pipes
+# (the former dispatchBufferCapacity). They are perf/backpressure only, so all
+# values must yield identical determinism SHAs. Named presets (low|medium|high)
+# are still accepted.
 resolve_query_tuning() {
     if [[ -n "${OUTBOX_CAPACITY:-}" && ! "$OUTBOX_CAPACITY" =~ ^[1-9][0-9]*$ ]]; then
         log "ERROR: OUTBOX_CAPACITY must be a positive integer when set"
@@ -714,7 +714,7 @@ resolve_query_tuning() {
             return 1
             ;;
     esac
-    log "Query tuning '$QUERY_TUNING' -> priorityQueueCapacity=$PRIORITY_QUEUE_CAP, dispatchBufferCapacity=$DISPATCH_BUFFER_CAP"
+    log "Query tuning '$QUERY_TUNING' -> query input pipe capacity=$PRIORITY_QUEUE_CAP, reaction input pipe capacity=$DISPATCH_BUFFER_CAP"
 }
 
 # Resolve the QUERIES selector into SELECTED_QUERIES (space list) and
@@ -725,7 +725,7 @@ resolve_selected_queries() {
     local qfile="$COMPONENTS_DIR/$SERVER_QUERIES_FILE"
     [[ -s "$qfile" ]] || { log "ERROR: queries file missing: $qfile"; return 1; }
     local known
-    known="$(jq -r '.[].id' "$qfile")"
+    known="$(jq -r '.[].name' "$qfile")"
 
     local requested="${QUERIES//,/ }"
     [[ -n "${requested// }" ]] || requested="$known"   # empty selector = all
@@ -787,13 +787,12 @@ resolve_crash_inject() {
     log "CRASH_INJECT=drain: SIGKILL after successful dispatcher drain (+${CRASH_DELAY_MS}ms), restart preserving ./data (reapply_components=$CRASH_REAPPLY_COMPONENTS, server RUST_LOG=$DRASI_RUST_LOG, LOG_JSONL=$LOG_JSONL)"
 }
 
-# Select the committed base server yaml from the two INDEPENDENT instance-config
-# toggles (PERSIST_INDEX, STATE_STORE). Each of the four combinations has its own
-# committed yaml under base/, so the yaml stays the source of truth for
-# instance-level config (persistIndex, stateStore) — which is NOT REST-creatable.
-# The driver derives SERVER_PERSIST_INDEX from the selected yaml so it can also
-# enable source WAL durability (persistent queries reject non-replay sources) and
-# pre-create the RocksDB index dir.
+# Select the committed base server yaml from the two INDEPENDENT storage toggles
+# (PERSIST_INDEX, STATE_STORE). Each of the four combinations has its own
+# committed yaml under base/, whose definition declares the durable store and the
+# default stores. SERVER_PERSIST_INDEX makes the driver give the source a durable
+# journal (`admission`); SERVER_DURABLE_STORE makes it pre-create the store's
+# directory.
 resolve_server_config() {    local pi="$SERVER_PROFILE_PERSIST_INDEX" ss="$SERVER_PROFILE_STATE_STORE" base
     case "$pi:$ss" in
         false:false) base="drasi_server.empty.yaml" ;;
@@ -810,12 +809,13 @@ resolve_server_config() {    local pi="$SERVER_PROFILE_PERSIST_INDEX" ss="$SERVE
         log "ERROR: base server config not found: $DRASI_CFG_SRC"
         return 1
     fi
-    if grep -qE '^[[:space:]]+persistIndex:[[:space:]]*true([[:space:]]|$)' "$DRASI_CFG_SRC"; then
-        SERVER_PERSIST_INDEX=true
+    SERVER_PERSIST_INDEX="$pi"
+    if [[ "$pi" == "true" || "$ss" == "true" ]]; then
+        SERVER_DURABLE_STORE=true
     else
-        SERVER_PERSIST_INDEX=false
+        SERVER_DURABLE_STORE=false
     fi
-    log "Server config -> base=$base (persistIndex=$pi, stateStore=$ss)"
+    log "Server config -> base=$base (PERSIST_INDEX=$pi, STATE_STORE=$ss)"
 }
 
 # Resolve the BOOTSTRAP_SIZE preset (#78) into concrete graph-scale knobs. The
@@ -887,9 +887,9 @@ resolve_bootstrap_preset() {
     log "  bootstrap_events=$BS_BOOTSTRAP_EVENTS, steady_changes=$BS_STEADY_CHANGES, change_count=$BS_CHANGE_COUNT"
     log "  steady target: main=$BS_STEADY_MAIN agg=$BS_STEADY_AGG, stop: main=$BS_STOP_MAIN agg=$BS_STOP_AGG"
 
-    # Guard: the WAL retention cap (used when PERSIST_INDEX is on) must exceed the
-    # total events this preset emits (BS_CHANGE_COUNT already = bootstrap inserts
-    # + steady changes), or the default RejectIncoming policy would drop events.
+    # Guard: the source journal's capacity (used when PERSIST_INDEX is on) must
+    # exceed the total events this preset emits (BS_CHANGE_COUNT already =
+    # bootstrap inserts + steady changes), or the journal would backpressure.
     if [[ "$SERVER_PROFILE_PERSIST_INDEX" == "true" && "$WAL_MAX_EVENTS" -lt "$BS_CHANGE_COUNT" ]]; then
         log "WARNING: WAL_MAX_EVENTS=$WAL_MAX_EVENTS < total events $BS_CHANGE_COUNT; bumping."
         WAL_MAX_EVENTS="$BS_CHANGE_COUNT"
@@ -1186,53 +1186,31 @@ patch_configs() {
     ' "$TEST_CFG_CI")"
     printf '%s\n' "$patched" > "$TEST_CFG_CI"
     local all_queries
-    all_queries="$(jq -r '[.[].id] | join(" ")' "$COMPONENTS_DIR/$SERVER_QUERIES_FILE")"
+    all_queries="$(jq -r '[.[].name] | join(" ")' "$COMPONENTS_DIR/$SERVER_QUERIES_FILE")"
     if [[ "$SELECTED_QUERIES" != "$all_queries" ]]; then
         log "Query selection: kept [$SELECTED_QUERIES]; dropped deselected reactions/subscriptions from test-service config"
     fi
 }
 
-# Pre-create the RocksDB index base directory. The server's built-in RocksDB
-# index opens each query's DB at ./data/<safe_id>/index/<query_id> but only
-# create_if_missing's the leaf; nothing creates the parent ./data/<safe_id>/index
-# dir (the WAL provider creates the sibling ./data/<safe_id>/wal, so the
-# <safe_id> parent exists but not `index`). Without this, the first persistent
-# query's POST /queries fails with HTTP 500. No-op unless the persist_index
-# profile is active (SERVER_PERSIST_INDEX=true).
-#
-# safe_id = "id-" + lowercase hex of each instance-id byte (server's
-# instance_storage_key). We compute it from the instance id in the CI yaml and
-# also scan any data dirs the server already created, for robustness.
+# Pre-create the directory of the durable store (`storage.durable` in the
+# persistence profiles' definitions, ./data/durable relative to the server's
+# working directory). No-op unless a persistence profile is active.
 prepare_rocksdb_index_dirs() {
-    [[ "$SERVER_PERSIST_INDEX" == "true" ]] || return 0
-    local iid hex safe
-    iid="$(grep -E '^id:' "$DRASI_CFG_CI" | head -1 | sed -E 's/^id:[[:space:]]*//; s/^["'\'']//; s/["'\'']$//; s/[[:space:]]+$//')"
-    if [[ -n "$iid" ]]; then
-        hex="$(printf '%s' "$iid" | od -An -v -tx1 | tr -d ' \n')"
-        safe="id-$hex"
-        mkdir -p "$WORK_DIR/data/$safe/index"
-        log "Pre-created RocksDB index dir: $WORK_DIR/data/$safe/index (instance '$iid')"
-    fi
-    # Belt-and-suspenders: create an `index` sibling for every data dir the
-    # server has already materialized (e.g. the WAL dir's <safe_id> parent).
-    shopt -s nullglob
-    local d
-    for d in "$WORK_DIR"/data/*/; do
-        mkdir -p "${d}index"
-    done
-    shopt -u nullglob
+    [[ "${SERVER_DURABLE_STORE:-false}" == "true" ]] || return 0
+    mkdir -p "$WORK_DIR/data/durable"
+    log "Pre-created durable store dir: $WORK_DIR/data/durable"
 }
 
 start_drasi_server() {
     log "Starting bare drasi-server (components applied via REST)"
-    # Run from WORK_DIR so the built-in RocksDB index/WAL (written to ./data
-    # relative to cwd) lands in scratch, not the source tree. Plugins resolve
+    # Run from WORK_DIR so the durable store (written to ./data relative to cwd)
+    # lands in scratch, not the source tree. Plugins resolve
     # relative to the binary dir, not cwd, so this is safe for plugin loading.
     rm -rf "$WORK_DIR/data"
-    # ./data must exist before the server starts: the redb state store writes
-    # ./data/state.redb and the RocksDB index writes ./data/<id>/index, and
-    # neither create_dir_all's the base dir.
+    # ./data must exist before the server starts: the durable store writes under
+    # ./data/durable.
     mkdir -p "$WORK_DIR/data"
+    prepare_rocksdb_index_dirs
     (
         cd "$WORK_DIR"
         [[ -n "$DRASI_RUST_LOG" ]] && export RUST_LOG="$DRASI_RUST_LOG"
@@ -1246,11 +1224,11 @@ start_drasi_server() {
         tail -n 200 "$LOG_DIR/drasi-server.log" || true
         return 1
     fi
-    prepare_rocksdb_index_dirs
 }
 
 # Restart drasi-server for crash-recovery: re-exec on the SAME config WITHOUT
-# wiping ./data, so RocksDB index + redb WAL + persisted config survive and the
+# wiping ./data, so the durable store (indexes, journal, state) and the persisted
+# config survive and the
 # server replays/recovers on startup. Appends to the existing server log so the
 # pre-crash and post-crash logs stay in one file. Updates DRASI_PID (same shell)
 # so the completion wait and cleanup track the new process.
@@ -1460,6 +1438,7 @@ check_plugins() {
 
     # The needed kinds this run applies.
     local src_kind; src_kind="$(jq -r '.kind' "$src_file")"
+    local qry_kind="drasi.query/indexed"
     local -a rxn_kinds=()
     while IFS= read -r kind; do
         [[ -n "$kind" ]] && rxn_kinds+=("$kind")
@@ -1477,6 +1456,9 @@ check_plugins() {
            && ! grep -qE "\[cdylib\] source: ${src_kind}([[:space:]]|\$)" "$drasi_log" 2>/dev/null; then
             missing=1
         fi
+        if ! printf '%s' "$kinds_json" | jq -e --arg k "$qry_kind" '[.transformers[]?.kind] | index($k)' >/dev/null 2>&1; then
+            missing=1
+        fi
         for kind in "${rxn_kinds[@]}"; do
             if ! printf '%s' "$kinds_json" | jq -e --arg k "$kind" '[.reactions[]?.kind] | index($k)' >/dev/null 2>&1 \
                && ! grep -qE "\[cdylib\] reaction: ${kind}([[:space:]]|\$)" "$drasi_log" 2>/dev/null; then
@@ -1488,7 +1470,7 @@ check_plugins() {
         have_reactions="$(printf '%s' "$kinds_json" | jq -r '[.reactions[]?.kind] | join(",")' 2>/dev/null || echo '')"
 
         if (( ! missing )); then
-            log "Plugins ready (source '$src_kind' + reactions [${rxn_kinds[*]}]). API kinds: sources=[${have_sources}] reactions=[${have_reactions}]"
+            log "Plugins ready (source '$src_kind' + query '$qry_kind' + reactions [${rxn_kinds[*]}]). API kinds: sources=[${have_sources}] reactions=[${have_reactions}]"
             return 0
         fi
 
@@ -1504,7 +1486,7 @@ check_plugins() {
     done
 
     log "ERROR: required plugins not available after ${timeout}s."
-    log "       Needed: source '$src_kind', reactions [${rxn_kinds[*]}]."
+    log "       Needed: source '$src_kind', query '$qry_kind' (drasi-transformer-query), reactions [${rxn_kinds[*]}]."
     log "       API reported: sources=[${have_sources}] reactions=[${have_reactions}];"
     log "       server log had no matching '[cdylib] <type>: <kind>' load lines either."
 
@@ -1551,11 +1533,11 @@ apply_server_components() {
     # rooms-only further narrows to the per-room query for the isolated
     # MATCH (r:Room) bootstrap path.
     local q_select r_select
-    q_select='.[] | select([.id] - $sel | length == 0)'
-    r_select='.[] | select(((.queries // []) - $sel) | length == 0)'
+    q_select='.[] | select([.name] - $sel | length == 0)'
+    r_select='.[] | select(((.inputs // []) - $sel) | length == 0)'
     if [[ "${BOOTSTRAP_ENABLED:-false}" == "true" && "${BOOTSTRAP_ROOMS_ONLY:-true}" == "true" ]]; then
-        q_select='.[] | select(.id == "building-comfort")'
-        r_select='.[] | select(.id == "building-comfort-out")'
+        q_select='.[] | select(.name == "building-comfort")'
+        r_select='.[] | select(.name == "building-comfort-out")'
         log "Bootstrap rooms-only: applying only query 'building-comfort' + reaction 'building-comfort-out'"
     else
         log "Applying selected queries [$SELECTED_QUERIES] and their reactions"
@@ -1565,31 +1547,25 @@ apply_server_components() {
     # before reactions that consume them.
     log "Applying source from $SERVER_SOURCE_FILE"
     # Apply the batching-speed preset to an *adaptive* HTTP source only
-    # (adaptiveEnabled==true). Non-adaptive sources pass through unchanged.
+    # (config.adaptive present). Non-adaptive sources pass through unchanged.
     local src_body
     src_body="$(jq --argjson bs "$BATCH_SIZE" --argjson wt "$BATCH_WAIT_MS" '
-        if .adaptiveEnabled == true then
-            .adaptiveMaxBatchSize = $bs | .adaptiveMaxWaitMs = $wt
+        if .config.adaptive != null then
+            .config.adaptive.maxBatchSize = $bs | .config.adaptive.maxWaitMs = $wt
         else . end' "$src_file")"
-    if printf '%s' "$src_body" | jq -e '.adaptiveEnabled == true' >/dev/null 2>&1; then
-        log "Applied batching preset '$BATCHING_SPEED' to adaptive HTTP source (adaptiveMaxBatchSize=$BATCH_SIZE, adaptiveMaxWaitMs=$BATCH_WAIT_MS)"
+    if printf '%s' "$src_body" | jq -e '.config.adaptive != null' >/dev/null 2>&1; then
+        log "Applied batching preset '$BATCHING_SPEED' to adaptive HTTP source (adaptive.maxBatchSize=$BATCH_SIZE, adaptive.maxWaitMs=$BATCH_WAIT_MS)"
     fi
 
-    # A persistent (RocksDB) query rejects "volatile" sources — those whose
-    # supports_replay() is false. The http/gRPC sources become replay-capable
-    # only when WAL durability is enabled (drasi-core PR #465 / issue #368:
-    # "Transient Source WAL Integration"). So when the persist_index profile is
-    # active we must turn durability on, else POST /queries fails with a
-    # compatibility error. DurabilityConfig fields are snake_case (no
-    # rename_all); the source DTO passes unknown fields straight to the plugin.
-    # max_events must exceed the total events this scenario emits (~100k) so the
-    # default RejectIncoming capacity policy never drops events (which would
-    # break determinism / the stop trigger). WAL is write-ahead, so results are
-    # unchanged — determinism SHAs must still match the memory baselines.
+    # With the persist_index profile the queries keep their indexes in the
+    # durable store, so the source keeps every accepted event in a durable
+    # journal in the same store (`admission`) and the queries' input can be
+    # replayed after a restart. The journal's capacity must exceed the total
+    # events this scenario emits (~100k), so it never applies backpressure.
     if [[ "$SERVER_PERSIST_INDEX" == "true" ]]; then
         src_body="$(printf '%s' "$src_body" | jq --argjson me "$WAL_MAX_EVENTS" \
-            '.durability = {enabled: true, max_events: $me}')"
-        log "Enabled source WAL durability for persistent index (max_events=$WAL_MAX_EVENTS)"
+            '.admission = {storage: "durable", capacity: $me}')"
+        log "Enabled the source's durable journal for persistent indexes (capacity=$WAL_MAX_EVENTS)"
     fi
     drasi_apply "/sources" "$src_body"
 
@@ -1597,19 +1573,26 @@ apply_server_components() {
     local q
     while IFS= read -r q; do
         [[ -z "$q" ]] && continue
-        local qid; qid="$(printf '%s' "$q" | jq -r '.id')"
-        # Apply the query-tuning preset (camelCase; the server DTO uses
-        # rename_all=camelCase + deny_unknown_fields, so exact casing matters).
+        local qid; qid="$(printf '%s' "$q" | jq -r '.name')"
+        # Apply the query-tuning preset: the capacity of each input pipe, and
+        # the query plugin's retained output capacity when OUTBOX_CAPACITY is set.
         local q_body
+        # An input that reads a source with a durable journal reads the journal
+        # itself, whose capacity is the source's `admission.capacity`; its pipe
+        # takes no capacity of its own.
+        local pq="$PRIORITY_QUEUE_CAP"
+        [[ "$SERVER_PERSIST_INDEX" == "true" ]] && pq=0
         q_body="$(printf '%s' "$q" | jq \
-            --argjson pq "$PRIORITY_QUEUE_CAP" \
-            --argjson db "$DISPATCH_BUFFER_CAP" \
+            --argjson pq "$pq" \
             --arg outbox "${OUTBOX_CAPACITY:-}" '
-            .priorityQueueCapacity = $pq
-            | .dispatchBufferCapacity = $db
-            | if $outbox != "" then .outboxCapacity = ($outbox | tonumber) else . end')"
-        log "  -> query $qid (priorityQueueCapacity=$PRIORITY_QUEUE_CAP, dispatchBufferCapacity=$DISPATCH_BUFFER_CAP)"
-        log "  -> query $qid outboxCapacity=$(printf '%s' "$q_body" | jq -r '.outboxCapacity // "server default"')"
+            if $pq > 0 then .inputs |= map({from: ., pipe: {capacity: $pq}}) else . end
+            | if $outbox != "" then .config.outboxCapacity = ($outbox | tonumber) else . end')"
+        if [[ "$pq" -gt 0 ]]; then
+            log "  -> query $qid (input pipe capacity=$pq)"
+        else
+            log "  -> query $qid (input reads the source's durable journal, capacity=$WAL_MAX_EVENTS)"
+        fi
+        log "  -> query $qid outboxCapacity=$(printf '%s' "$q_body" | jq -r '.config.outboxCapacity // "plugin default"')"
         drasi_apply "/queries" "$q_body"
     done < <(jq -c --argjson sel "$SELECTED_QUERIES_JSON" "$q_select" "$qry_file")
 
@@ -1617,9 +1600,12 @@ apply_server_components() {
     local r
     while IFS= read -r r; do
         [[ -z "$r" ]] && continue
-        local rid; rid="$(printf '%s' "$r" | jq -r '.id')"
-        log "  -> reaction $rid"
-        drasi_apply "/reactions" "$r"
+        local rid; rid="$(printf '%s' "$r" | jq -r '.name')"
+        local r_body
+        r_body="$(printf '%s' "$r" | jq --argjson db "$DISPATCH_BUFFER_CAP" \
+            '.inputs |= map({from: ., pipe: {capacity: $db}})')"
+        log "  -> reaction $rid (input pipe capacity=$DISPATCH_BUFFER_CAP)"
+        drasi_apply "/reactions" "$r_body"
     done < <(jq -c --argjson sel "$SELECTED_QUERIES_JSON" "$r_select" "$rxn_file")
 
     log "Component snapshot:"
@@ -1763,25 +1749,27 @@ reaction_total_count() {
     (( got )) && printf '%s' "$total"
 }
 
-# Probe drasi-server's OWN materialised results via the admin results API
-# (GET /queries/:id/results). This reads the server's state directly, decoupled
-# from whatever any reaction received -- the true oracle for "did the server
-# recover the correct state?". Must be called while the queries are still live
-# (before any stop). Saves one file per query into $ARTIFACTS_DIR.
+# Probe each query's current results through the Server's live view
+# (GET /live/:name/snapshot), which the Server's own live-view reaction (an SSE
+# reaction, so the plugins directory must hold drasi-reaction-sse) reads from the
+# query's current contents. This is independent of what the test's reactions
+# received -- the oracle for "did the server recover the correct state?". Must be
+# called while the queries are still live (before any stop). Saves one file per
+# query (a JSON array of ADD changes) into $ARTIFACTS_DIR.
 probe_query_results() {
     local qids qid out n
-    qids="$(curl -fsS "${DRASI_INSTANCE_API}/queries" 2>/dev/null | jq -r '(.data // .)[]?.id' 2>/dev/null)"
+    qids="$(curl -fsS "${DRASI_INSTANCE_API}/queries" 2>/dev/null | jq -r '(.data // .)[]?.name' 2>/dev/null)"
     if [[ -z "$qids" ]]; then
         log "probe_query_results: no queries returned by ${DRASI_INSTANCE_API}/queries"
         return 0
     fi
     for qid in $qids; do
         out="$ARTIFACTS_DIR/query_results__${qid}.json"
-        if curl -fsS "${DRASI_INSTANCE_API}/queries/${qid}/results" -o "$out" 2>/dev/null; then
-            n="$(jq -r '(.data // .) | if type=="array" then length else 0 end' "$out" 2>/dev/null || echo '?')"
+        if curl -fsS "${DRASI_INSTANCE_API}/live/${qid}/snapshot" -o "$out" 2>/dev/null; then
+            n="$(jq -r 'if type=="array" then length else 0 end' "$out" 2>/dev/null || echo '?')"
             log "probe_query_results: [$qid] server holds $n result row(s) -> query_results__${qid}.json"
         else
-            log "probe_query_results: [$qid] results API call failed"
+            log "probe_query_results: [$qid] live snapshot call failed"
         fi
     done
 }
@@ -1981,8 +1969,8 @@ write_step_summary() {
         echo "- reactions component: \`$SERVER_REACTIONS_FILE\`"
         echo "- test config: \`$(basename "$TEST_CFG_SRC")\`"
         echo "- batching speed: \`$BATCHING_SPEED\` (batch_size=$BATCH_SIZE, wait_ms=$BATCH_WAIT_MS)"
-        echo "- query tuning: \`$QUERY_TUNING\` (priorityQueueCapacity=$PRIORITY_QUEUE_CAP, dispatchBufferCapacity=$DISPATCH_BUFFER_CAP)"
-        echo "- server config: persistIndex=\`$SERVER_PROFILE_PERSIST_INDEX\`, stateStore=\`$SERVER_PROFILE_STATE_STORE\`$([[ "$SERVER_PERSIST_INDEX" == "true" ]] && echo " (source WAL durability on, max_events=$WAL_MAX_EVENTS)")"
+        echo "- query tuning: \`$QUERY_TUNING\` (query input pipes=$PRIORITY_QUEUE_CAP, reaction input pipes=$DISPATCH_BUFFER_CAP)"
+        echo "- server config: PERSIST_INDEX=\`$SERVER_PROFILE_PERSIST_INDEX\`, STATE_STORE=\`$SERVER_PROFILE_STATE_STORE\`$([[ "$SERVER_PERSIST_INDEX" == "true" ]] && echo " (source durable journal on, capacity=$WAL_MAX_EVENTS)")"
         if [[ "$CRASH_INJECT" != "off" ]]; then
             echo "- crash injection: \`$CRASH_INJECT\` -> outcome=\`$CRASH_INJECTED\`$([[ -n "$CRASH_RECOVERY_SECS" ]] && echo ", recovery=${CRASH_RECOVERY_SECS}s"), completion=\`$([[ "$CRASH_SETTLED" == "yes" ]] && echo "count-settle" || echo "marker")\`"
         fi
@@ -2091,7 +2079,7 @@ poll_rc=0
 if [[ "$CRASH_INJECT" == "drain" || "$USE_SETTLE" == "1" ]]; then
     # Recovery (or a reduced-load run with unreachable stop triggers) can converge
     # without firing the RecordCount marker, so use the settle-aware wait (it probes
-    # /results and stops the run on settle).
+    # the live snapshots and stops the run on settle).
     if wait_for_recovery_completion; then
         for id in $TEST_REACTION_IDS; do
             fetch_final_reaction_state "$id" || poll_rc=1

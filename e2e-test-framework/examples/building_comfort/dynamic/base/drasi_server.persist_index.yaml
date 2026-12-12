@@ -1,15 +1,12 @@
 # Drasi Server config for the building_comfort DYNAMIC test driver —
 # PERSIST INDEX profile.
 #
-# Same as drasi_server.empty.yaml but with instance-level persistent indexing
-# (built-in RocksDB) turned on. The index (and WAL) are written under ./data
-# relative to the server's working directory (the driver runs the server from
-# WORK_DIR, so it lands in scratch).
-#
-# Because a persistent query rejects non-replay ("volatile") sources, the
-# driver detects persistIndex here and turns on source WAL durability at apply
-# time (see run_dynamic.sh). Sources/queries/reactions are still applied
-# dynamically via the admin REST API.
+# Same as drasi_server.empty.yaml, but the definition declares the durable store
+# `durable` (built-in RocksDB) and keeps every query's indexes in it
+# (`defaults.storage.transformers`). The driver also gives each source a durable
+# journal in it (`admission`) at apply time, so the queries' input can be
+# replayed after a restart (see run_dynamic.sh). Sources/queries/reactions are
+# still applied dynamically via the REST API.
 
 apiVersion: drasi.io/v1
 host: "0.0.0.0"
@@ -26,12 +23,25 @@ plugins:
   - ref: reaction/grpc
   - ref: reaction/http
   - ref: reaction/log
+  # The Server's live view (probe_query_results) is an SSE reaction.
+  - ref: reaction/sse
 
-# No sources / queries / reactions: applied dynamically via the REST API.
+# One instance whose definition declares no components: the driver applies them
+# through the REST API. The HTTP source has a fixed `id`, because the
+# framework's Http dispatcher posts to /sources/<source id>/events.
 instances:
-  - id: building-comfort-dynamic
-    persistIndex: true
-
-    sources: []
-    queries: []
-    reactions: []
+  - definition:
+      version: 1
+      instance:
+        id: building-comfort-dynamic
+        allowExternalComponentIds: true
+      defaults:
+        storage:
+          transformers: durable
+      storage:
+        # The built-in RocksDB index provider, under ./data relative to the
+        # server's working directory (the driver runs the server from WORK_DIR).
+        durable:
+          kind: drasi.rocksdb/indexes
+          config:
+            path: ./data/durable

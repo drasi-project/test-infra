@@ -38,7 +38,7 @@
                               "timeout_seconds": 60,
                               "batch_events": true,
                               "tls": false,
-                              "source_id": "facilities-db"
+                              "source_id": "20000000-0000-4000-8000-000000000001"
                             },
                             {
                               "kind": "JsonlFile",

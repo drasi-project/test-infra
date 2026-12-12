@@ -2,10 +2,10 @@
 #
 # Two sources feed a single Cypher query that performs a cross-source
 # join via a Drasi synthetic relationship (no relation events in the data):
-#   - `stock-trades-db`  (HTTP webhook source on http://0.0.0.0:9000)
+#   - `stock-trades-db`  (HTTP source on http://127.0.0.1:9000)
 #       -> fast StockTrade tick stream produced by the test framework's
 #          Model generator (Http dispatcher).
-#   - `watchlist-db`     (gRPC source on tcp://0.0.0.0:50051)
+#   - `watchlist-db`     (gRPC source on tcp://127.0.0.1:50051)
 #       -> slow-changing WatchlistItem stream produced by the test
 #          framework's Script source (Grpc dispatcher).
 #
@@ -18,6 +18,12 @@
 #
 # Results are streamed via an HTTP reaction to the test framework's
 # HttpReactionHandler at http://localhost:9002/reaction.
+#
+# The instance is one graph definition. Both sources have a fixed `id`: the
+# test framework's Http dispatcher posts to /sources/<source id>/events and its
+# Grpc dispatcher sends the source id with each event (see config.json). The plugins directory must
+# hold the query plugin (drasi-transformer-query) and the HTTP/gRPC source and
+# HTTP reaction plugins built from the same drasi-core.
 #
 # Run from this folder using either:
 #   a) the prebuilt drasi-server binary:
@@ -42,83 +48,79 @@ plugins:
   - ref: reaction/log
 
 instances:
-  - id: stock-market-watchlist-join
-    sources:
-  # HTTP webhook source receiving the StockTrade tick stream.
-      - kind: http
-        id: stock-trades-db
-        autoStart: true
-        host: "0.0.0.0"
-        port: 9000
-        timeoutMs: 60000
-
-  # gRPC source receiving WatchlistItem inserts/updates/deletes.
-      - kind: grpc
-        id: watchlist-db
-        autoStart: true
-        host: "0.0.0.0"
-        port: 50051
-        timeoutMs: 60000
-
-    queries:
-  # Cross-source synthetic join: only emit prices for stocks that are in
-  # the watchlist. The `joins:` block below tells drasi-server to create
-  # a virtual :WATCHES edge between any WatchlistItem (from watchlist-db)
-  # and any Stock (from stock-trades-db) that share the same `symbol`.
-  # The query reacts to both stock ticks (price/volume updates) AND
-  # watchlist edits (add/remove/modify entries).
-      - id: watchlist-prices
-        autoStart: true
-        queryLanguage: Cypher
-        inputs:
-          - stock-trades-db
-          - watchlist-db
-    # Drasi materializes a virtual :WATCHES edge between any WatchlistItem
-    # and Stock that share the same `symbol` property, even though the
-    # two nodes come from different sources. No relation events are
-    # dispatched by either source; the join is purely query-side.
-        joins:
-          - id: WATCHES
-            keys:
-              - label: WatchlistItem
-                property: symbol
-              - label: Stock
-                property: symbol
-        query: |
-          MATCH (w:WatchlistItem)-[:WATCHES]->(s:Stock)
-          RETURN w.symbol   AS Symbol,
-                 s.name     AS Name,
-                 s.price    AS Price,
-                 s.volume   AS Volume
-
-    reactions:
-  # HTTP webhook reaction posts query results to the test framework's
-  # HttpReactionHandler at http://localhost:9002/reaction.
-      - kind: http
-        id: watchlist-prices-out
-        autoStart: true
-        queries:
-          - watchlist-prices
-        baseUrl: "http://localhost:9002"
-        timeoutMs: 60000
-        outputTemplates:
-          routes:
-            watchlist-prices:
-              added:
-                method: POST
-                url: "/reaction"
-                headers:
-                  Content-Type: "application/json"
-                  X-Query-Sequence: "watchlist-prices"
-              updated:
-                method: POST
-                url: "/reaction"
-                headers:
-                  Content-Type: "application/json"
-                  X-Query-Sequence: "watchlist-prices"
-              deleted:
-                method: POST
-                url: "/reaction"
-                headers:
-                  Content-Type: "application/json"
-                  X-Query-Sequence: "watchlist-prices"
+  - definition:
+      version: 1
+      instance:
+        id: stock-market-watchlist-join
+        allowExternalComponentIds: true
+      sources:
+        # HTTP source receiving the StockTrade tick stream.
+        stock-trades-db:
+          kind: drasi.network/http-source
+          id: 30000000-0000-4000-8000-000000000001
+          config:
+            host: 127.0.0.1
+            port: 9000
+            timeoutMs: 60000
+        # gRPC source receiving WatchlistItem inserts/updates/deletes.
+        watchlist-db:
+          kind: drasi.network/grpc-source
+          id: 30000000-0000-4000-8000-000000000002
+          config:
+            host: 127.0.0.1
+            port: 50051
+            timeoutMs: 60000
+      transformers:
+        # Cross-source synthetic join: only emit prices for stocks that are in
+        # the watchlist. `joins` creates a virtual :WATCHES edge between any
+        # WatchlistItem (from watchlist-db) and any Stock (from
+        # stock-trades-db) that share the same `symbol`, even though the two
+        # nodes come from different sources. No relation events are
+        # dispatched by either source; the join is purely query-side. The
+        # query reacts to both stock ticks (price/volume updates) AND
+        # watchlist edits (add/remove/modify entries).
+        watchlist-prices:
+          kind: drasi.query/indexed
+          inputs: [stock-trades-db, watchlist-db]
+          config:
+            joins:
+              - id: WATCHES
+                keys:
+                  - {label: WatchlistItem, property: symbol}
+                  - {label: Stock, property: symbol}
+            query: |
+              MATCH (w:WatchlistItem)-[:WATCHES]->(s:Stock)
+              RETURN w.symbol   AS Symbol,
+                     s.name     AS Name,
+                     s.price    AS Price,
+                     s.volume   AS Volume
+      reactions:
+        # HTTP reaction posts query results to the test framework's
+        # HttpReactionHandler at http://localhost:9002/reaction.
+        watchlist-prices-out:
+          kind: drasi.network/http-reaction
+          inputs: [watchlist-prices]
+          config:
+            baseUrl: http://localhost:9002
+            timeoutMs: 60000
+            outputTemplates:
+              routes:
+                watchlist-prices:
+                  added:
+                    method: POST
+                    url: /reaction
+                    headers:
+                      Content-Type: application/json
+                      X-Query-Sequence: watchlist-prices
+                  updated:
+                    method: POST
+                    url: /reaction
+                    headers:
+                      Content-Type: application/json
+                      X-Query-Sequence: watchlist-prices
+                  deleted:
+                    method: POST
+                    url: /reaction
+                    headers:
+                      Content-Type: application/json
+                      X-Query-Sequence: watchlist-prices

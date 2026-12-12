@@ -17,22 +17,16 @@ use crate::drasi_lib_instances::{
     TestRunDrasiLibInstanceOverrides, TestRunDrasiLibInstanceState,
 };
 use anyhow::{Context, Result};
-use drasi_lib::computation::v1::*;
-use drasi_source_application::PropertyMapBuilder;
+use drasi_lib::{
+    application::PropertyMapBuilder,
+    graph::{InputEnvelope, QueryChangeCodec},
+    ComponentId, ComponentName, DrasiLib,
+};
 use serde_json::{json, Value};
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 use test_data_store::test_repo_storage::models::{
     DrasiLibInstanceConfig, TestDrasiLibInstanceDefinition,
 };
-
-const SOURCE_ID: &str = "00000000-0000-4000-8000-000000000001";
-const QUERY_ID: &str = "00000000-0000-4000-8000-000000000101";
-const QUERY_TWO_ID: &str = "00000000-0000-4000-8000-000000000102";
-const REACTION_ID: &str = "00000000-0000-4000-8000-000000000201";
-
-fn component_id(value: &str) -> ComponentId {
-    ComponentId::try_new(value).expect("fixture component UUID")
-}
 
 fn empty_instance_def(id: &str, log_level: Option<&str>) -> TestDrasiLibInstanceDefinition {
     TestDrasiLibInstanceDefinition {
@@ -41,9 +35,7 @@ fn empty_instance_def(id: &str, log_level: Option<&str>) -> TestDrasiLibInstance
         description: None,
         config: DrasiLibInstanceConfig {
             log_level: log_level.map(|s| s.to_string()),
-            sources: Vec::new(),
-            queries: Vec::new(),
-            reactions: Vec::new(),
+            definition: json!({"version": 1}),
         },
     }
 }
@@ -57,6 +49,35 @@ fn run_config(test_drasi_lib_instance_id: &str) -> TestRunDrasiLibInstanceConfig
         test_repo_id: Some("test_repo".to_string()),
         test_run_id: Some("test_run_001".to_string()),
     }
+}
+
+/// A definition with the application source `input`, a live-only query per
+/// `(name, query)` reading it, and the application reaction `observer`
+/// reading every query.
+pub(crate) fn query_definition(queries: &[(&str, &str)]) -> Value {
+    let transformers = queries
+        .iter()
+        .map(|(name, query)| {
+            (
+                name.to_string(),
+                json!({
+                    "kind": "drasi.query/indexed",
+                    "bootstrap": "none",
+                    "inputs": ["input"],
+                    "config": {"query": query},
+                }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let names = queries.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+    json!({
+        "version": 1,
+        "sources": {"input": {"kind": "application"}},
+        "transformers": transformers,
+        "reactions": {
+            "observer": {"kind": "application", "completion": "accepted", "inputs": names}
+        },
+    })
 }
 
 #[test]
@@ -176,27 +197,19 @@ fn runtime_overrides_serialize_without_an_engine_selector() {
     );
 }
 
+#[test]
+fn instance_config_requires_a_definition_and_refuses_component_lists() {
+    let error = serde_json::from_value::<DrasiLibInstanceConfig>(json!({
+        "sources": [], "queries": [], "reactions": []
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("unknown field"), "{error}");
+}
+
 #[tokio::test]
 async fn embedded_instances_report_the_single_live_runtime() {
-    use super::TestRunDrasiLibInstance;
-    use test_data_store::test_run_storage::TestRunDrasiLibInstanceStorage;
-
-    let directory = tempfile::tempdir().unwrap();
-    let mut config = run_config("instance1");
-    config.start_immediately = false;
-    let definition =
-        TestRunDrasiLibInstanceDefinition::new(config, empty_instance_def("instance1", None))
-            .unwrap();
-    let storage = TestRunDrasiLibInstanceStorage {
-        id: definition.id.clone(),
-        path: directory.path().to_path_buf(),
-    };
-    let instance = TestRunDrasiLibInstance::new(
-        definition,
-        storage,
-        crate::test_run_completion::LifecycleTx::disabled(),
-    );
-
+    let (instance, _directory) = native_instance(json!({"version": 1})).unwrap();
     assert!(instance.get_runtime_info().await.is_err());
     for _ in 0..2 {
         instance.start().await.unwrap();
@@ -208,128 +221,15 @@ async fn embedded_instances_report_the_single_live_runtime() {
     }
 }
 
-#[tokio::test]
-async fn embedded_native_application_reaction_preserves_result_order_and_count() {
-    use super::TestRunDrasiLibInstance;
-    use drasi_source_application::PropertyMapBuilder;
-    use test_data_store::test_run_storage::TestRunDrasiLibInstanceStorage;
-
-    let directory = tempfile::tempdir().unwrap();
-    let instance_definition = serde_json::from_value(serde_json::json!({
-        "test_drasi_lib_instance_id": "instance1",
-        "config": {
-            "sources": [{ "id": SOURCE_ID, "name": "source1", "kind": "application" }],
-            "queries": [{
-                "id": QUERY_ID,
-                "name": "query1",
-                "query": "MATCH (n:TestNode) RETURN n.marker AS marker",
-                "inputs": [SOURCE_ID]
-            }],
-            "reactions": [{
-                "id": REACTION_ID, "name": "reaction1", "kind": "application", "queries": [QUERY_ID]
-            }]
-        }
-    }))
-    .unwrap();
-    let definition =
-        TestRunDrasiLibInstanceDefinition::new(run_config("instance1"), instance_definition)
-            .unwrap();
-    let storage = TestRunDrasiLibInstanceStorage {
-        id: definition.id.clone(),
-        path: directory.path().to_path_buf(),
-    };
-    let instance = TestRunDrasiLibInstance::new(
-        definition,
-        storage,
-        crate::test_run_completion::LifecycleTx::disabled(),
-    );
-    instance.start().await.unwrap();
-    assert_eq!(
-        instance
-            .get_drasi_lib()
-            .await
-            .expect("running instance")
-            .query_factory_implementation()
-            .expect("registered native query factory")
-            .name
-            .as_ref(),
-        "drasi.query/continuous"
-    );
-    let source = instance
-        .get_source_handle(&component_id(SOURCE_ID))
-        .await
-        .unwrap();
-    let mut subscription = instance
-        .take_reaction_receiver(&component_id(REACTION_ID))
-        .await
-        .unwrap();
-    assert!(instance
-        .take_reaction_receiver(&component_id(REACTION_ID))
-        .await
-        .is_err());
-
-    for index in 0..3 {
-        let marker = format!("ordered-node-{index}");
-        source
-            .send_node_insert(
-                marker.as_str(),
-                vec!["TestNode".to_string()],
-                PropertyMapBuilder::new()
-                    .with_string("marker", &marker)
-                    .build(),
-            )
-            .await
-            .unwrap();
-    }
-
-    let mut previous_sequence = None;
-    for index in 0..3 {
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let input = subscription
-                    .recv()
-                    .await
-                    .expect("reaction subscription closed");
-                let result =
-                    drasi_lib::computation::v1::QueryChangeCodec::to_legacy_result(&input.envelope)
-                        .unwrap();
-                if !result.results.is_empty() {
-                    break result;
-                }
-            }
-        })
-        .await
-        .expect("application reaction did not receive the source change");
-        assert_eq!(result.query_id, component_id(QUERY_ID));
-        assert_eq!(result.results.len(), 1);
-        if let Some(previous) = previous_sequence {
-            assert!(result.sequence > previous);
-        }
-        previous_sequence = Some(result.sequence);
-        let payload = serde_json::to_string(&result.results).unwrap();
-        assert!(
-            payload.contains(&format!("ordered-node-{index}")),
-            "{payload}"
-        );
-    }
-    instance.stop().await.unwrap();
-}
-
 pub(crate) fn native_instance(
-    mut config: Value,
+    definition: Value,
 ) -> Result<(super::TestRunDrasiLibInstance, tempfile::TempDir)> {
     let directory = tempfile::tempdir()?;
-    let fields = config
-        .as_object_mut()
-        .context("test configuration must be an object")?;
-    for field in ["sources", "queries", "reactions"] {
-        fields.entry(field).or_insert_with(|| json!([]));
-    }
     let definition = TestRunDrasiLibInstanceDefinition::new(
         run_config("instance1"),
         serde_json::from_value(json!({
             "test_drasi_lib_instance_id": "instance1",
-            "config": config,
+            "config": {"definition": definition},
         }))?,
     )?;
     let storage = test_data_store::test_run_storage::TestRunDrasiLibInstanceStorage {
@@ -346,13 +246,23 @@ pub(crate) fn native_instance(
     ))
 }
 
+fn component_id(core: &DrasiLib, name: &str) -> Result<ComponentId> {
+    Ok(core
+        .component_by_name(&ComponentName::try_new(name)?)?
+        .id()
+        .clone())
+}
+
 async fn next_result(
     receiver: &mut tokio::sync::mpsc::Receiver<InputEnvelope>,
 ) -> Result<drasi_lib::channels::QueryResult> {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let input = receiver.recv().await.context("native reaction closed")?;
-            let result = QueryChangeCodec::to_legacy_result(&input.envelope)?;
+            let input = receiver
+                .recv()
+                .await
+                .context("application reaction closed")?;
+            let result = QueryChangeCodec::to_query_result(&input.envelope)?;
             if !result.results.is_empty() {
                 return Ok(result);
             }
@@ -363,11 +273,11 @@ async fn next_result(
 
 async fn expect_row(
     receiver: &mut tokio::sync::mpsc::Receiver<InputEnvelope>,
-    query: ComponentId,
+    query: &ComponentId,
     row: Value,
 ) -> Result<()> {
     let result = next_result(receiver).await?;
-    assert_eq!(result.query_id, query);
+    assert_eq!(&result.query_id, query);
     assert!(
         matches!(
             &result.results[..],
@@ -399,166 +309,45 @@ where
     Ok(())
 }
 
-async fn native_programmatic_lifecycle() -> Result<()> {
-    use super::api_models::*;
-    let (instance, _directory) = native_instance(json!({}))?;
-    assert!(instance.get_drasi_lib().await.is_none());
+async fn application_reaction_order_and_count() -> Result<()> {
+    let (instance, _directory) = native_instance(query_definition(&[(
+        "markers",
+        "MATCH (n:TestNode) RETURN n.marker AS marker",
+    )]))?;
     instance.start().await?;
     let result = async {
-        let created_reaction = instance
-            .create_reaction(CreateReactionRequest {
-                id: component_id(REACTION_ID),
-                name: ComponentName::try_new("sink")?,
-                reaction_type: "application".into(),
-                queries: vec![component_id(QUERY_ID)],
-                auto_start: true,
-                properties: json!({"tag":"observer"}),
-            })
-            .await?;
-        assert_eq!(created_reaction.id, component_id(REACTION_ID));
-        assert_eq!(created_reaction.name.as_str(), "sink");
-        let mut receiver = instance
-            .take_reaction_receiver(&component_id(REACTION_ID))
-            .await?;
-        assert!(instance
-            .take_reaction_receiver(&component_id(REACTION_ID))
-            .await
-            .is_err());
-        instance
-            .create_query(CreateQueryRequest {
-                id: component_id(QUERY_ID),
-                name: ComponentName::try_new("names")?,
-                query: "MATCH (n:Person) RETURN n.name AS name".into(),
-                inputs: vec![component_id(SOURCE_ID)],
-                auto_start: true,
-                profiling: false,
-            })
-            .await?;
-        let created_source = instance
-            .create_source(CreateSourceRequest {
-                id: component_id(SOURCE_ID),
-                name: ComponentName::try_new("input")?,
-                source_type: "application".into(),
-                auto_start: false,
-                properties: json!({"tag":"producer"}),
-            })
-            .await?;
-        assert_eq!(created_source.id, component_id(SOURCE_ID));
-        assert_eq!(created_source.name.as_str(), "input");
-        assert_eq!(instance.list_queries().await?.len(), 1);
         let core = instance.get_drasi_lib().await.context("instance owner")?;
-        let snapshot = core.computation_control()?.desired_snapshot();
-        let legacy_source = SourcePluginAdapterFactory::default()
-            .descriptor()
-            .implementation
-            .clone();
-        let legacy_reaction = ReactionPluginAdapterFactory::default()
-            .descriptor()
-            .implementation
-            .clone();
-        assert!(!snapshot.specifications.values().any(|spec| {
-            spec.implementation == legacy_source || spec.implementation == legacy_reaction
-        }));
-        let source_generation = core
-            .component_by_id(&component_id(SOURCE_ID))
-            .context("looking up source by preserved UUID")?
-            .generation();
-        let input = instance.get_source_handle(&component_id(SOURCE_ID)).await?;
-        input
-            .send_node_insert(
-                "before-start",
-                vec!["Person"],
-                PropertyMapBuilder::new()
-                    .with_string("name", "Buffered")
-                    .build(),
-            )
-            .await?;
-        assert!(receiver.try_recv().is_err());
-        instance
-            .start_source(&component_id(SOURCE_ID))
-            .await
-            .context("starting source")?;
-        expect_row(
-            &mut receiver,
-            component_id(QUERY_ID),
-            json!({"name":"Buffered"}),
-        )
-        .await?;
-        let unchanged = instance.get_query(&component_id(QUERY_ID)).await?;
-        assert_eq!(unchanged.id, component_id(QUERY_ID));
-        assert_eq!(unchanged.name.as_str(), "names");
-        assert!(
-            !core
-                .get_query_config_by_id(&component_id(QUERY_ID))
-                .await?
-                .enable_bootstrap,
-            "an update must preserve the explicit live-only input"
-        );
-        assert_eq!(
-            core.component_by_id(&component_id(SOURCE_ID))?.generation(),
-            source_generation
-        );
-        input
-            .send_node_insert(
-                "updated",
-                vec!["Person"],
-                PropertyMapBuilder::new()
-                    .with_string("name", "Updated")
-                    .build(),
-            )
-            .await?;
-        expect_row(
-            &mut receiver,
-            component_id(QUERY_ID),
-            json!({"name":"Updated"}),
-        )
-        .await?;
-        instance
-            .stop_query(&component_id(QUERY_ID))
-            .await
-            .context("stopping query")?;
-        input
-            .send_node_insert(
-                "paused",
-                vec!["Person"],
-                PropertyMapBuilder::new()
-                    .with_string("name", "Paused")
-                    .build(),
-            )
-            .await?;
-        instance
-            .start_query(&component_id(QUERY_ID))
-            .await
-            .context("starting query")?;
-        expect_row(
-            &mut receiver,
-            component_id(QUERY_ID),
-            json!({"name":"Paused"}),
-        )
-        .await?;
-        instance
-            .stop_source(&component_id(SOURCE_ID))
-            .await
-            .context("stopping source")?;
-        input
-            .send_node_insert(
-                "source-stopped",
-                vec!["Person"],
-                PropertyMapBuilder::new()
-                    .with_string("name", "Restarted")
-                    .build(),
-            )
-            .await?;
-        instance
-            .start_source(&component_id(SOURCE_ID))
-            .await
-            .context("restarting source")?;
-        expect_row(
-            &mut receiver,
-            component_id(QUERY_ID),
-            json!({"name":"Restarted"}),
-        )
-        .await?;
+        let query = component_id(&core, "markers")?;
+        let source = instance.get_source_handle("input").await?;
+        let mut receiver = instance.take_reaction_receiver("observer").await?;
+        assert!(instance.take_reaction_receiver("observer").await.is_err());
+        for index in 0..3 {
+            let marker = format!("ordered-node-{index}");
+            source
+                .send_node_insert(
+                    marker.as_str(),
+                    vec!["TestNode"],
+                    PropertyMapBuilder::new()
+                        .with_string("marker", &marker)
+                        .build(),
+                )
+                .await?;
+        }
+        let mut previous = None;
+        for index in 0..3 {
+            let result = next_result(&mut receiver).await?;
+            assert_eq!(result.query_id, query);
+            assert_eq!(result.results.len(), 1);
+            if let Some(previous) = previous {
+                assert!(result.sequence > previous);
+            }
+            previous = Some(result.sequence);
+            let payload = serde_json::to_string(&result.results)?;
+            assert!(
+                payload.contains(&format!("ordered-node-{index}")),
+                "{payload}"
+            );
+        }
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -567,21 +356,58 @@ async fn native_programmatic_lifecycle() -> Result<()> {
     cleanup
 }
 
-async fn native_multi_query_results() -> Result<()> {
-    let (instance, _directory) = native_instance(json!({
-        "sources":[{"id":SOURCE_ID,"name":"input","kind":"application"}],
-        "queries":[
-            {"id":QUERY_ID,"name":"first","query":"MATCH (n:Item) RETURN n.marker AS marker","inputs":[SOURCE_ID]},
-            {"id":QUERY_TWO_ID,"name":"second","query":"MATCH (n:Item) RETURN n.marker AS marker","inputs":[SOURCE_ID]}
-        ],
-        "reactions":[{"id":REACTION_ID,"name":"sink","kind":"application","queries":[QUERY_ID,QUERY_TWO_ID]}]
-    }))?;
+async fn definition_lifecycle_and_restart() -> Result<()> {
+    let mut definition = query_definition(&[("names", "MATCH (n:Person) RETURN n.name AS name")]);
+    definition["sources"]["input"]["autoStart"] = json!(false);
+    let (instance, _directory) = native_instance(definition)?;
+    assert!(instance.get_drasi_lib().await.is_none());
+    assert!(instance.get_source_handle("input").await.is_err());
+    for round in 0..2 {
+        instance.start().await?;
+        let result = async {
+            let core = instance.get_drasi_lib().await.context("instance owner")?;
+            let query = component_id(&core, "names")?;
+            let input = instance.get_source_handle("input").await?;
+            let mut receiver = instance.take_reaction_receiver("observer").await?;
+            let name = format!("Buffered-{round}");
+            input
+                .send_node_insert(
+                    "person",
+                    vec!["Person"],
+                    PropertyMapBuilder::new().with_string("name", &name).build(),
+                )
+                .await?;
+            assert!(receiver.try_recv().is_err());
+            core.start_source_by_name(&ComponentName::try_new("input")?)
+                .await
+                .context("starting source")?;
+            expect_row(&mut receiver, &query, json!({ "name": name })).await
+        }
+        .await;
+        let cleanup = instance.stop().await;
+        result?;
+        cleanup?;
+        assert!(instance.get_drasi_lib().await.is_none());
+        assert!(instance.get_source_handle("input").await.is_err());
+        assert!(instance.take_reaction_receiver("observer").await.is_err());
+    }
+    Ok(())
+}
+
+async fn multi_query_results() -> Result<()> {
+    let (instance, _directory) = native_instance(query_definition(&[
+        ("first", "MATCH (n:Item) RETURN n.marker AS marker"),
+        ("second", "MATCH (n:Item) RETURN n.marker AS marker"),
+    ]))?;
     instance.start().await?;
     let result = async {
-        let input = instance.get_source_handle(&component_id(SOURCE_ID)).await?;
-        let mut receiver = instance
-            .take_reaction_receiver(&component_id(REACTION_ID))
-            .await?;
+        let core = instance.get_drasi_lib().await.context("instance owner")?;
+        let names = HashMap::from([
+            (component_id(&core, "first")?, "first"),
+            (component_id(&core, "second")?, "second"),
+        ]);
+        let input = instance.get_source_handle("input").await?;
+        let mut receiver = instance.take_reaction_receiver("observer").await?;
         for index in 0..5 {
             input
                 .send_node_insert(
@@ -593,27 +419,24 @@ async fn native_multi_query_results() -> Result<()> {
                 )
                 .await?;
         }
-        let mut rows = std::collections::BTreeMap::<String, Vec<Value>>::new();
-        let mut sequences = HashMap::<String, u64>::new();
+        let mut rows = std::collections::BTreeMap::<&str, Vec<Value>>::new();
+        let mut sequences = HashMap::<ComponentId, u64>::new();
         for _ in 0..10 {
             let result = next_result(&mut receiver).await?;
-            if let Some(previous) = sequences.insert(result.query_id.to_string(), result.sequence) {
+            if let Some(previous) = sequences.insert(result.query_id.clone(), result.sequence) {
                 assert!(result.sequence > previous);
             }
             let [drasi_lib::channels::ResultDiff::Add { data, .. }] = &result.results[..] else {
                 anyhow::bail!("unexpected result: {result:?}");
             };
-            rows.entry(result.query_id.to_string())
+            rows.entry(names[&result.query_id])
                 .or_default()
                 .push(data["marker"].clone());
         }
         let expected = (0..5).map(|index| json!(index)).collect::<Vec<_>>();
         assert_eq!(
             rows,
-            std::collections::BTreeMap::from([
-                (QUERY_ID.into(), expected.clone()),
-                (QUERY_TWO_ID.into(), expected),
-            ])
+            std::collections::BTreeMap::from([("first", expected.clone()), ("second", expected)])
         );
         assert!(receiver.try_recv().is_err(), "unexpected duplicate result");
         Ok::<_, anyhow::Error>(())
@@ -624,44 +447,39 @@ async fn native_multi_query_results() -> Result<()> {
     cleanup
 }
 
-async fn native_failed_start_retains_owner() -> Result<()> {
+async fn failed_start_reports_the_definition_error() -> Result<()> {
     let (instance, _directory) = native_instance(json!({
-        "sources":[
-            {"id":SOURCE_ID,"name":"input","kind":"application"},
-            {"id":"00000000-0000-4000-8000-000000000002","name":"unsupported","kind":"not-a-source"}
-        ]
+        "version": 1,
+        "sources": {"input": {"kind": "application"}},
+        "transformers": {"relay": {"kind": "application", "inputs": ["input"]}},
     }))?;
-    assert!(instance.get_drasi_lib().await.is_none());
     let error = instance
         .start()
         .await
-        .expect_err("unsupported source must fail visibly");
-    assert!(error.to_string().contains("Unsupported"), "{error}");
+        .expect_err("an application transformer must fail visibly");
+    assert!(
+        error
+            .to_string()
+            .contains("Unsupported application component 'relay'"),
+        "{error}"
+    );
     assert!(matches!(
         instance.get_state().await,
         TestRunDrasiLibInstanceState::Error(_)
     ));
-    let owner = instance
-        .get_drasi_lib()
-        .await
-        .context("failed startup lost the owner")?;
-    assert!(!owner.is_running().await);
-    assert!(instance
+    assert!(instance.get_drasi_lib().await.is_none());
+
+    let (instance, _directory) = native_instance(json!({
+        "version": 1,
+        "sources": {"input": {"kind": "not-a-source"}},
+    }))?;
+    let error = instance
         .start()
         .await
-        .expect_err("restart cannot replace retained ownership")
-        .to_string()
-        .contains("must be stopped"));
-    assert!(Arc::ptr_eq(
-        &owner,
-        &instance.get_drasi_lib().await.context("retained owner")?
-    ));
-    instance.stop().await?;
+        .expect_err("an unknown kind must fail visibly");
+    assert!(format!("{error:#}").contains("not-a-source"), "{error:#}");
     assert!(instance.get_drasi_lib().await.is_none());
-    assert!(instance
-        .get_source_handle(&component_id(SOURCE_ID))
-        .await
-        .is_err());
+    instance.stop().await?;
     assert_eq!(
         instance.get_state().await,
         TestRunDrasiLibInstanceState::Stopped
@@ -669,45 +487,64 @@ async fn native_failed_start_retains_owner() -> Result<()> {
     Ok(())
 }
 
+/// A service whose stop waits until the test releases it.
 struct StopGate {
-    descriptor: ComponentDescriptor,
+    descriptor: drasi_lib::graph::ComponentDescriptor,
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
-impl ComputationComponent for StopGate {
-    fn descriptor(&self) -> &ComponentDescriptor {
+impl drasi_lib::graph::Component for StopGate {
+    fn descriptor(&self) -> &drasi_lib::graph::ComponentDescriptor {
         &self.descriptor
     }
-    async fn start(&mut self) -> Result<()> {
+    fn description(&self) -> drasi_lib::graph::ComponentDescription {
+        drasi_lib::graph::ComponentDescription::undeclared()
+    }
+    async fn initialize(&mut self, _: &drasi_lib::graph::InitializeContext) -> Result<()> {
         Ok(())
     }
-    async fn stop(&mut self) -> Result<()> {
+    async fn start(&mut self, _: &drasi_lib::graph::StartContext) -> Result<()> {
+        Ok(())
+    }
+    async fn pause(&mut self, _: &drasi_lib::graph::PauseContext) -> Result<()> {
+        Ok(())
+    }
+    async fn resume(&mut self, _: &drasi_lib::graph::ResumeContext) -> Result<()> {
+        Ok(())
+    }
+    async fn stop(&mut self, _: &drasi_lib::graph::StopContext) -> Result<()> {
         self.entered.notify_one();
         self.release.notified().await;
+        Ok(())
+    }
+    async fn dispose(&mut self, _: &drasi_lib::graph::DisposeContext) -> Result<()> {
         Ok(())
     }
 }
 
 #[async_trait::async_trait]
-impl ComputationService for StopGate {
+impl drasi_lib::graph::Service for StopGate {
     async fn run(&mut self) -> Result<()> {
         std::future::pending().await
     }
 }
 
-async fn native_cancelled_stop_retains_owner() -> Result<()> {
-    let (instance, _directory) = native_instance(json!({}))?;
+async fn cancelled_stop_retains_owner() -> Result<()> {
+    let (instance, _directory) = native_instance(json!({
+        "version": 1,
+        "instance": {"allowExternalComponentIds": true},
+    }))?;
     instance.start().await?;
     let core = instance.get_drasi_lib().await.context("instance owner")?;
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let service = core
-        .add_computation_component(ComponentAddition::new(
+        .add_component(drasi_lib::graph::ComponentAddition::new(
             ComponentName::try_new("stop-gate")?,
-            ConstructedComponent::service(Box::new(StopGate {
-                descriptor: ComponentDescriptor::try_new(
+            drasi_lib::graph::ConstructedComponent::service(Box::new(StopGate {
+                descriptor: drasi_lib::graph::ComponentDescriptor::try_new(
                     ComponentId::try_new("00000000-0000-4000-8000-000000000301")?,
                     vec![],
                 )?,
@@ -746,21 +583,26 @@ async fn native_cancelled_stop_retains_owner() -> Result<()> {
 }
 
 #[test]
-fn native_instance_programmatic_dependencies_metadata_and_lifecycle() -> Result<()> {
-    both_runtimes(native_programmatic_lifecycle)
+fn application_reaction_preserves_result_order_and_count() -> Result<()> {
+    both_runtimes(application_reaction_order_and_count)
+}
+
+#[test]
+fn definition_instance_lifecycle_and_restart_rebind_application_components() -> Result<()> {
+    both_runtimes(definition_lifecycle_and_restart)
 }
 
 #[test]
 fn native_instance_fanout_keeps_exact_per_query_order_and_count() -> Result<()> {
-    both_runtimes(native_multi_query_results)
+    both_runtimes(multi_query_results)
 }
 
 #[test]
-fn native_instance_failed_start_keeps_cleanup_ownership() -> Result<()> {
-    both_runtimes(native_failed_start_retains_owner)
+fn native_instance_failed_start_reports_the_definition_error() -> Result<()> {
+    both_runtimes(failed_start_reports_the_definition_error)
 }
 
 #[test]
 fn native_instance_cancelled_shutdown_can_be_awaited_again() -> Result<()> {
-    both_runtimes(native_cancelled_stop_retains_owner)
+    both_runtimes(cancelled_stop_retains_owner)
 }

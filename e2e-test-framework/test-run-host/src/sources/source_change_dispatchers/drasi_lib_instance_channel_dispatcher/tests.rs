@@ -1,19 +1,28 @@
 use super::*;
-use drasi_lib::computation::v1::{
-    ComputationComponent, EnvelopeSource, GraphChangeCodec, QueryChangeCodec, StreamId,
+use drasi_lib::application::ApplicationSource;
+use drasi_lib::graph::{
+    CancellationToken, Component, EnvelopeSource, GraphChangeCodec, OperationScope,
+    QueryChangeCodec, StartContext, StopContext, StopMode, StreamId,
 };
 use drasi_lib::{ComponentId, ComponentName};
-use drasi_source_application::NativeApplicationSource;
 use serde_json::{json, Value};
 use std::{collections::HashMap, num::NonZeroUsize};
 use test_data_store::test_run_storage::TestRunId;
 
 const SOURCE_ID: &str = "00000000-0000-4000-8000-000000000001";
-const QUERY_ID: &str = "00000000-0000-4000-8000-000000000101";
-const REACTION_ID: &str = "00000000-0000-4000-8000-000000000201";
 
-fn component_id(value: &str) -> ComponentId {
-    ComponentId::try_new(value).expect("fixture component UUID")
+fn scope() -> OperationScope {
+    OperationScope::new("test", SOURCE_ID, 1, None, CancellationToken::new())
+}
+
+async fn start(source: &mut ApplicationSource) -> Result<()> {
+    source.start(&StartContext::new(scope())).await
+}
+
+async fn stop(source: &mut ApplicationSource) -> Result<()> {
+    source
+        .stop(&StopContext::new(scope(), StopMode::Drain))
+        .await
 }
 
 fn event(value: usize) -> SourceChangeEvent {
@@ -35,7 +44,6 @@ fn dispatcher() -> DrasiLibInstanceChannelSourceChangeDispatcher {
                 &TestRunId::new("test_repo", "test", "test_run_001"),
                 "instance1",
             ),
-            source_id: component_id(SOURCE_ID),
             source_name: ComponentName::try_new("input").expect("fixture component name"),
             buffer_size: 1,
         },
@@ -48,11 +56,11 @@ fn dispatcher() -> DrasiLibInstanceChannelSourceChangeDispatcher {
     }
 }
 
-fn input() -> Result<(NativeApplicationSource, ApplicationSourceHandle)> {
-    NativeApplicationSource::channel(
+fn input() -> Result<(ApplicationSource, ApplicationSourceHandle)> {
+    ApplicationSource::channel(
         "test",
         "graph",
-        component_id(SOURCE_ID),
+        ComponentId::try_new(SOURCE_ID)?,
         StreamId::try_new("input/out")?,
         NonZeroUsize::new(1).context("test capacity")?,
     )
@@ -158,7 +166,7 @@ async fn cancelled_close() -> Result<()> {
         .dispatch_source_change_events(vec![&event(4)])
         .await
         .is_err());
-    source.start().await?;
+    start(&mut source).await?;
     let (closed, delivered) = tokio::join!(dispatcher.close(), async {
         let mut actual = Vec::new();
         for _ in 0..3 {
@@ -172,7 +180,7 @@ async fn cancelled_close() -> Result<()> {
     closed?;
     assert_eq!(delivered?, expected);
     assert!(dispatcher.receiver_task.get_mut().is_none());
-    source.stop().await?;
+    stop(&mut source).await?;
     Ok(())
 }
 
@@ -204,7 +212,7 @@ async fn cancelled_queued_flush_preserves_accepted_records() -> Result<()> {
         .is_err());
     drop(flush);
     assert_eq!(dispatcher.queued_events, [expected[3].clone()]);
-    source.start().await?;
+    start(&mut source).await?;
     let (closed, delivered) = tokio::join!(dispatcher.close(), async {
         let mut actual = Vec::new();
         for _ in 0..4 {
@@ -218,7 +226,7 @@ async fn cancelled_queued_flush_preserves_accepted_records() -> Result<()> {
     closed?;
     assert_eq!(delivered?, expected);
     assert!(dispatcher.queued_events.is_empty());
-    source.stop().await?;
+    stop(&mut source).await?;
     Ok(())
 }
 
@@ -255,11 +263,12 @@ async fn worker_failure_is_reported_and_remains_latched() -> Result<()> {
 
 #[tokio::test]
 async fn forwarding_does_not_hold_the_test_run_registry_lock() -> Result<()> {
-    let (instance, _directory) = crate::drasi_lib_instances::tests::native_instance(json!({
-        "sources":[{"id":SOURCE_ID,"name":"input","kind":"application"}],
-        "queries":[{"id":QUERY_ID,"name":"values","query":"MATCH (n:Item) RETURN n.value AS value","inputs":[SOURCE_ID]}],
-        "reactions":[{"id":REACTION_ID,"name":"sink","kind":"application","queries":[QUERY_ID]}]
-    }))?;
+    let (instance, _directory) = crate::drasi_lib_instances::tests::native_instance(
+        crate::drasi_lib_instances::tests::query_definition(&[(
+            "values",
+            "MATCH (n:Item) RETURN n.value AS value",
+        )]),
+    )?;
     let run_id = instance.id.test_run_id.clone();
     let host = Arc::new(
         crate::TestRunHost::new(
@@ -285,9 +294,7 @@ async fn forwarding_does_not_hold_the_test_run_registry_lock() -> Result<()> {
         let runs = host.test_runs.read().await;
         let instance = &runs[&run_id].drasi_lib_instances["instance1"];
         instance.start().await?;
-        instance
-            .take_reaction_receiver(&component_id(REACTION_ID))
-            .await?
+        instance.take_reaction_receiver("observer").await?
     };
     let mut dispatcher = dispatcher();
     dispatcher
@@ -299,7 +306,7 @@ async fn forwarding_does_not_hold_the_test_run_registry_lock() -> Result<()> {
     let delivered = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await?
         .context("native reaction closed")?;
-    let result = QueryChangeCodec::to_legacy_result(&delivered.envelope)?;
+    let result = QueryChangeCodec::to_query_result(&delivered.envelope)?;
     assert!(matches!(&result.results[..],
         [drasi_lib::channels::ResultDiff::Add { data, .. }] if data == &json!({"value":1})));
     let lock = tokio::time::timeout(Duration::from_secs(1), host.test_runs.write()).await?;

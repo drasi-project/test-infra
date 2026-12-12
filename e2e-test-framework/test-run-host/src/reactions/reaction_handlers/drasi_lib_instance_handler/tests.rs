@@ -7,7 +7,6 @@ fn profiling_capture_is_opt_in_and_preserves_query_identity_and_timestamps() {
     let definition: DrasiLibInstanceChannelReactionHandlerDefinition =
         serde_json::from_value(serde_json::json!({
             "drasi_lib_instance_id": "instance",
-            "reaction_id": "00000000-0000-4000-8000-000000000201",
             "reaction_name": "reaction"
         }))
         .unwrap();
@@ -131,7 +130,6 @@ async fn stopping_before_host_binding_joins_the_only_worker() {
         TestRunQueryId::new(&TestRunId::new("repo", "test", "run"), "query"),
         serde_json::from_value(serde_json::json!({
             "drasi_lib_instance_id": "instance",
-            "reaction_id": "00000000-0000-4000-8000-000000000201",
             "reaction_name": "reaction",
             "buffer_size": 1
         }))
@@ -165,7 +163,6 @@ async fn zero_handler_capacity_is_rejected_before_channel_creation() {
         TestRunQueryId::new(&TestRunId::new("repo", "test", "run"), "query"),
         serde_json::from_value(serde_json::json!({
             "drasi_lib_instance_id": "instance",
-            "reaction_id": "00000000-0000-4000-8000-000000000201",
             "reaction_name": "reaction",
             "buffer_size": 0
         }))
@@ -177,12 +174,20 @@ async fn zero_handler_capacity_is_rejected_before_channel_creation() {
 
 async fn native_handler_projection(batch: bool, include_profiling: bool) -> Result<()> {
     use crate::drasi_lib_instances::{TestRunDrasiLibInstance, TestRunDrasiLibInstanceDefinition};
-    use drasi_source_application::PropertyMapBuilder;
-    use futures::StreamExt;
+    use drasi_lib::application::PropertyMapBuilder;
     use std::collections::HashMap;
     use test_data_store::test_run_storage::TestRunDrasiLibInstanceStorage;
 
     let directory = tempfile::tempdir()?;
+    // `sink` is the handler's reaction; `expected` reads the same query for comparison.
+    let mut definition = crate::drasi_lib_instances::tests::query_definition(&[(
+        "names",
+        "MATCH (n:Item) RETURN n.value AS value",
+    )]);
+    definition["reactions"] = serde_json::json!({
+        "sink": {"kind": "application", "completion": "accepted", "inputs": ["names"]},
+        "expected": {"kind": "application", "completion": "accepted", "inputs": ["names"]},
+    });
     let definition = TestRunDrasiLibInstanceDefinition::new(
         serde_json::from_value(serde_json::json!({
             "test_repo_id":"repo", "test_id":"test", "test_run_id":"run",
@@ -190,11 +195,7 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
         }))?,
         serde_json::from_value(serde_json::json!({
             "test_drasi_lib_instance_id":"instance",
-            "config":{
-                "sources":[{"id":"00000000-0000-4000-8000-000000000001","name":"input","kind":"application"}],
-                "queries":[{"id":"00000000-0000-4000-8000-000000000101","name":"names","query":"MATCH (n:Item) RETURN n.value AS value","inputs":["00000000-0000-4000-8000-000000000001"]}],
-                "reactions":[{"id":"00000000-0000-4000-8000-000000000201","name":"sink","kind":"application","queries":["00000000-0000-4000-8000-000000000101"]}]
-            }
+            "config":{"definition": definition},
         }))?,
     )?;
     let run_id = definition.id.test_run_id.clone();
@@ -227,20 +228,13 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
             completion_monitoring_task: None,
         },
     );
-    let (core, input) = {
+    let (mut query, input) = {
         let runs = host.test_runs.read().await;
         let instance = &runs[&run_id].drasi_lib_instances["instance"];
         instance.start().await?;
         (
-            instance
-                .get_drasi_lib()
-                .await
-                .context("native instance owner")?,
-            instance
-                .get_source_handle(&drasi_lib::ComponentId::try_new(
-                    "00000000-0000-4000-8000-000000000001",
-                )?)
-                .await?,
+            instance.take_reaction_receiver("expected").await?,
+            instance.get_source_handle("input").await?,
         )
     };
     let id = TestRunQueryId::new(&run_id, "observer");
@@ -249,8 +243,7 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
             id,
             serde_json::from_value(serde_json::json!({
                 "drasi_lib_instance_id":"instance",
-                "reaction_id":"00000000-0000-4000-8000-000000000201",
-                "reaction_name":"sink"
+                    "reaction_name":"sink"
             }))?,
         )
         .await?
@@ -259,8 +252,7 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
             id,
             serde_json::from_value(serde_json::json!({
                 "drasi_lib_instance_id":"instance",
-                "reaction_id":"00000000-0000-4000-8000-000000000201",
-                "reaction_name":"sink",
+                    "reaction_name":"sink",
                 "buffer_size":1, "include_profiling":include_profiling
             }))?,
         )
@@ -275,12 +267,6 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
                 ReactionControlSignal::Start
             ))
         ));
-        let mut query = core
-            .subscribe_query_results_by_id(&drasi_lib::ComponentId::try_new(
-                "00000000-0000-4000-8000-000000000101",
-            )?)
-            .await?
-            .stream;
         handler.pause().await?;
         let mut expected = Vec::new();
         for value in 0..3 {
@@ -293,11 +279,10 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
                         .build(),
                 )
                 .await?;
-            expected.push(
-                tokio::time::timeout(Duration::from_secs(5), query.next())
-                    .await?
-                    .context("query reader ended")??,
-            );
+            let delivered = tokio::time::timeout(Duration::from_secs(5), query.recv())
+                .await?
+                .context("the expected reaction ended")?;
+            expected.push(QueryChangeCodec::to_query_result(&delivered.envelope)?);
         }
         assert!(
             output.try_recv().is_err(),
@@ -332,15 +317,11 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
                 );
                 assert!(invocation.payload.invocation_id.is_some());
                 let metadata = invocation.payload.metadata.context("channel metadata")?;
-                assert_eq!(
-                    metadata["reaction_id"],
-                    "00000000-0000-4000-8000-000000000201"
-                );
                 assert_eq!(metadata["reaction_name"], "sink");
                 if include_profiling {
                     assert_eq!(
                         metadata["profiling"]["query_id"],
-                        "00000000-0000-4000-8000-000000000101"
+                        serde_json::to_value(&result.query_id)?
                     );
                     assert_eq!(metadata["profiling"]["query_sequence"], result.sequence);
                     assert_eq!(
@@ -389,7 +370,6 @@ async fn unavailable_instance_reports_an_error_and_joins_the_worker() -> Result<
         TestRunQueryId::new(&TestRunId::new("repo", "test", "run"), "query"),
         serde_json::from_value(serde_json::json!({
             "drasi_lib_instance_id":"missing",
-            "reaction_id":"00000000-0000-4000-8000-000000000201",
             "reaction_name":"sink"
         }))?,
     )

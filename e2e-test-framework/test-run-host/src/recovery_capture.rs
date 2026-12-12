@@ -157,16 +157,25 @@ fn parse_event(record: &Value, query: &QueryFiles) -> Result<Option<Event>> {
     Ok(Some(Event { identity, payload }))
 }
 
+/// The rows of a Drasi Server live-view snapshot
+/// (`GET /api/v1/instances/{id}/live/{name}/snapshot`): a JSON array of `ADD`
+/// changes, each holding a row in `after`.
 fn snapshot_rows(response: &Value) -> Result<Vec<Value>> {
-    ensure!(
-        response.get("success") == Some(&Value::Bool(true)),
-        "snapshot API response is not successful"
-    );
     response
-        .get("data")
-        .and_then(Value::as_array)
-        .cloned()
-        .context("snapshot data must be an array")
+        .as_array()
+        .context("a snapshot must be an array of changes")?
+        .iter()
+        .map(|change| {
+            ensure!(
+                change.get("operation").and_then(Value::as_str) == Some("ADD"),
+                "a snapshot holds only ADD changes"
+            );
+            change
+                .get("after")
+                .cloned()
+                .context("a snapshot change has no row")
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -224,11 +233,14 @@ mod tests {
 
     #[test]
     fn failed_snapshot_is_not_empty_state() {
-        assert!(snapshot_rows(&json!({"success": false, "data": []})).is_err());
-        assert!(snapshot_rows(&json!({"success": true, "data": {}})).is_err());
-        assert!(snapshot_rows(&json!({"success": true, "data": []}))
-            .unwrap()
-            .is_empty());
+        assert!(snapshot_rows(&json!({"code": "UPSTREAM_UNAVAILABLE"})).is_err());
+        assert!(snapshot_rows(&json!([{"operation": "DELETE", "before": {"value": 1}}])).is_err());
+        assert!(snapshot_rows(&json!([{"operation": "ADD"}])).is_err());
+        assert!(snapshot_rows(&json!([])).unwrap().is_empty());
+        assert_eq!(
+            snapshot_rows(&json!([{"operation": "ADD", "after": {"value": 1}}])).unwrap(),
+            vec![json!({"value": 1})]
+        );
     }
 
     #[test]

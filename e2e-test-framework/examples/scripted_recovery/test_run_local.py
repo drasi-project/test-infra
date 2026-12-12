@@ -18,7 +18,8 @@ class ScenarioChecks(unittest.TestCase):
         )
 
     def snapshot(self, rows):
-        with patch("run_local.request", return_value={"success": True, "data": rows}):
+        changes = [{"operation": "ADD", "after": row} for row in rows]
+        with patch("run_local.request", return_value=changes):
             return self.scenario.snapshot([1, 2])
 
     def test_snapshot_matches_complete_rows_independent_of_order(self):
@@ -29,16 +30,16 @@ class ScenarioChecks(unittest.TestCase):
             with self.subTest(ordinals=ordinals):
                 self.assertIsNone(self.snapshot([{"Ordinal": value} for value in ordinals]))
 
-    def test_unsuccessful_snapshot_is_not_empty_success(self):
-        with patch("run_local.request", return_value={"success": False, "data": []}):
-            with self.assertRaisesRegex(RuntimeError, "Snapshot request failed"):
+    def test_an_error_body_is_not_an_empty_snapshot(self):
+        with patch("run_local.request", return_value={"code": "UPSTREAM_UNAVAILABLE"}):
+            with self.assertRaisesRegex(RuntimeError, "Invalid snapshot"):
                 self.scenario.snapshot([1, 2])
 
     def test_delivery_collection_preserves_duplicates(self):
         folder = self.scenario.run_storage / "reactions" / "items"
         folder.mkdir(parents=True)
         records = [{"payload": {"request_body": {
-            "result": {"type": "ADD", "after": {"Ordinal": ordinal}}
+            "change": {"operation": "ADD", "after": {"Ordinal": ordinal}}
         }}} for ordinal in (1, 1, 2)]
         (folder / "outputs_00000.jsonl").write_text(
             "".join(json.dumps(record) + "\n" for record in records)

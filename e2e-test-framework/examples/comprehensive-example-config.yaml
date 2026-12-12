@@ -70,96 +70,44 @@ data_store:
           # ====================================================================
           # DRASI-LIB INSTANCE DEFINITIONS
           # ====================================================================
-          # Define embedded drasi-lib instances for testing
+          # Define embedded drasi-lib instances for testing. Each instance is
+          # configured by one graph definition. The test host supplies its
+          # `application` sources and reactions: DrasiLibInstanceChannel
+          # dispatchers send changes to an application source, and
+          # DrasiLibInstance* output handlers read an application reaction,
+          # each by the component's name in the definition.
           drasi_lib_instances:
-            - id: embedded-drasi
+            - test_drasi_lib_instance_id: embedded-drasi
               name: Embedded drasi-lib instance
               description: In-process drasi-lib instance for testing reactive queries
 
               config:
-                # Runtime configuration
-                runtime:
-                  worker_threads: 4
-                  max_blocking_threads: 512
-                  thread_name_prefix: drasi-worker
-                  enable_metrics: true
-
-                # Storage configuration (memory, file, or redis)
-                storage:
-                  type: memory
-                  max_size: 1000000
-
-                # Alternative storage options:
-                # storage:
-                #   type: file
-                #   path: /tmp/drasi-storage
-                #   persist: true
-                #
-                # storage:
-                #   type: redis
-                #   url: redis://localhost:6379
-                #   key_prefix: drasi:
-
-                # Authentication configuration
-                auth:
-                  type: none
-
-                # Alternative auth options:
-                # auth:
-                #   type: basic
-                #   username: admin
-                #   password: secret
-                #
-                # auth:
-                #   type: token
-                #   token: your-api-token
-                #
-                # auth:
-                #   type: oauth2
-                #   provider_url: https://auth.example.com
-                #   client_id: your-client-id
-                #   client_secret: your-client-secret
-                #   scopes: [read, write]
-
                 # Logging level: trace, debug, info, warn, error
                 log_level: info
 
-                # Sources consumed by Drasi queries
-                sources:
-                  - id: test-db
-                    source_type: application
-                    auto_start: true
-                    properties:
-                      buffer_size: 1000
-
-                # Continuous queries
-                queries:
-                  - id: active-items
-                    query: |
-                      MATCH (n:Item)
-                      WHERE n.status = 'active'
-                      RETURN elementId(n) AS ItemId, n.name, n.status
-                    inputs:
-                      - test-db
-                    auto_start: true
-                    properties:
-                      output_format: json
-
-                # Reactions to query results
-                reactions:
-                  - id: alert-handler
-                    reaction_type: application
-                    queries:
-                      - active-items
-                    auto_start: true
-                    properties:
-                      notification_enabled: true
-
-                # Additional custom properties
-                extra:
-                  custom_setting: value
-                  feature_flags:
-                    enable_experimental: false
+                # The instance's graph definition
+                definition:
+                  version: 1
+                  sources:
+                    test-db: {kind: application}
+                  transformers:
+                    # Continuous queries are transformers of the query plugin's kind
+                    active-items:
+                      kind: drasi.query/indexed
+                      # Application sources supply no starting state
+                      bootstrap: none
+                      inputs: [test-db]
+                      config:
+                        query: |
+                          MATCH (n:Item)
+                          WHERE n.status = 'active'
+                          RETURN elementId(n) AS ItemId, n.name, n.status
+                  reactions:
+                    # Query results leave the instance only through reactions
+                    alert-handler:
+                      kind: application
+                      completion: accepted
+                      inputs: [active-items]
 
           # ====================================================================
           # SOURCE DEFINITIONS
@@ -181,7 +129,7 @@ data_store:
                 # Send to drasi-lib instance via channel
                 - kind: DrasiLibInstanceChannel
                   drasi_lib_instance_id: embedded-drasi
-                  source_id: test-db
+                  source_name: test-db
                   buffer_size: 2048
 
                 # Send to Redis stream
@@ -400,7 +348,7 @@ data_store:
               output_handler:
                 kind: DrasiLibInstanceChannel
                 drasi_lib_instance_id: embedded-drasi
-                reaction_id: alert-handler
+                reaction_name: alert-handler
                 buffer_size: 1024
 
               # Alternative output handlers:
@@ -475,15 +423,6 @@ test_run_host:
           # Runtime overrides for this test run
           test_run_overrides:
             log_level: debug  # Override log level for this run
-
-            # Override storage configuration
-            storage:
-              type: memory
-              max_size: 2000000
-
-            # Override auth configuration
-            auth:
-              type: none
 
       # ========================================================================
       # SOURCE RUNTIME CONFIG

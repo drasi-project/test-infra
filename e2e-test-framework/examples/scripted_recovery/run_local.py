@@ -123,11 +123,11 @@ class Scenario:
         return events
 
     def snapshot(self, expected):
-        response = request(self.admin_url + "/api/v1/instances/scripted-recovery/queries/items/results")
-        require(response.get("success") is True, f"Snapshot request failed: {response}")
-        rows = response["data"]
-        require(isinstance(rows, list), f"Invalid snapshot: {response}")
-        ordinals = sorted(row["Ordinal"] for row in rows)
+        # The Server's live view reads the query's current contents through its
+        # own SSE reaction: a JSON array of ADD changes.
+        response = request(self.admin_url + "/api/v1/instances/scripted-recovery/live/items/snapshot")
+        require(isinstance(response, list), f"Invalid snapshot: {response}")
+        ordinals = sorted(change["after"]["Ordinal"] for change in response)
         if ordinals != expected:
             return None
         return response
@@ -137,12 +137,13 @@ class Scenario:
         for filename in sorted((self.run_storage / "reactions" / "items").rglob("outputs*.jsonl")):
             for line in filename.read_text().splitlines():
                 record = json.loads(line)
+                # The gRPC reaction calls ChangeService/ProcessChanges: one change per record.
                 body = record["payload"]["request_body"]
-                if "result" not in body:
+                if "change" not in body:
                     continue
-                result = body["result"]
-                require(result["type"] == "ADD", f"Unexpected result for insert-only query: {result}")
-                ordinals.append(result["after"]["Ordinal"])
+                change = body["change"]
+                require(change["operation"] == "ADD", f"Unexpected change for insert-only query: {change}")
+                ordinals.append(change["after"]["Ordinal"])
         return ordinals
 
     def wait_deliveries(self, expected):
@@ -193,7 +194,7 @@ class Scenario:
             test = repo["local_tests"][0]
             test["sources"][0]["source_change_dispatchers"].insert(0, {
                 "kind": "Grpc", "host": "127.0.0.1", "port": args.source_port,
-                "source_id": "script-db", "tls": False, "batch_events": False,
+                "source_id": "40000000-0000-4000-8000-000000000001", "tls": False, "batch_events": False,
                 "timeout_seconds": 10,
             })
             test["reactions"] = [{
@@ -213,22 +214,27 @@ class Scenario:
                 "persistConfig": True, "enableUi": False,
                 "autoInstallPlugins": False,
                 "verifyPlugins": not args.allow_local_plugins,
-                "plugins": [{"ref": "source/grpc"}, {"ref": "reaction/grpc"}],
-                "instances": [{
-                    "id": "scripted-recovery", "persistIndex": True,
-                    "stateStore": {"kind": "redb", "path": "./data/state.redb"},
-                    "sources": [{"kind": "grpc", "id": "script-db", "autoStart": True,
-                             "host": "127.0.0.1", "port": args.source_port,
-                             "durability": {"enabled": True, "max_events": 1000}}],
-                "queries": [{"id": "items", "autoStart": True,
-                             "query": "MATCH (item:Item) RETURN item.ordinal AS Ordinal",
-                             "queryLanguage": "Cypher", "enableBootstrap": False,
-                             "outboxCapacity": 1000, "inputs": ["script-db"]}],
-                "reactions": [{"kind": "grpc", "id": "items-out", "queries": ["items"],
-                               "autoStart": True, "batchSize": 1, "batchFlushTimeoutMs": 100,
-                               "endpoint": f"grpc://127.0.0.1:{args.reaction_port}",
-                               "metadata": {"x-query-sequence": "items"}}],
-                }],
+                "plugins": [{"ref": "source/grpc"}, {"ref": "reaction/grpc"}, {"ref": "reaction/sse"}],
+                "instances": [{"definition": {
+                    "version": 1,
+                    "instance": {"id": "scripted-recovery", "allowExternalComponentIds": True},
+                    "defaults": {"storage": "durable"},
+                    "storage": {"durable": {"kind": "drasi.rocksdb/indexes",
+                                            "config": {"path": "./data/durable"}}},
+                    "sources": {"script-db": {
+                        "kind": "drasi.network/grpc-source", "id": "40000000-0000-4000-8000-000000000001",
+                        "admission": {"storage": "durable", "capacity": 1000},
+                        "config": {"host": "127.0.0.1", "port": args.source_port}}},
+                    "transformers": {"items": {
+                        "kind": "drasi.query/indexed", "bootstrap": "none", "inputs": ["script-db"],
+                        "config": {"query": "MATCH (item:Item) RETURN item.ordinal AS Ordinal",
+                                   "outboxCapacity": 1000}}},
+                    "reactions": {"items-out": {
+                        "kind": "drasi.network/grpc-reaction", "inputs": ["items"],
+                        "config": {"maxBatchSize": 1, "batchFlushTimeoutMs": 100,
+                                   "endpoint": f"grpc://127.0.0.1:{args.reaction_port}",
+                                   "metadata": {"x-query-sequence": "items"}}}},
+                }}],
             }
             (self.work / "data").mkdir()
             write_json(self.work / "server.yaml", server_config)

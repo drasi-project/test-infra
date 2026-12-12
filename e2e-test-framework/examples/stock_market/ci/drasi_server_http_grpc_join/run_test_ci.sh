@@ -225,6 +225,15 @@ patch_configs() {
     log "Patching drasi_server_config.yaml admin port -> $DRASI_ADMIN_PORT"
     sed -E "s/^port:[[:space:]]*8080\$/port: ${DRASI_ADMIN_PORT}/" "$DRASI_CFG_SRC" > "$DRASI_CFG_CI"
     grep -E '^(host|port):' "$DRASI_CFG_CI"
+    # Plugins built beside the server binary (bin/plugins/*.so or *.dylib) are
+    # loaded directly; installing from the registry is then skipped, as in
+    # building_comfort/dynamic/run_dynamic.sh.
+    local plugins_dir; plugins_dir="$(dirname "$DRASI_SERVER_BIN")/plugins"
+    if compgen -G "$plugins_dir/*.dylib" >/dev/null 2>&1 || compgen -G "$plugins_dir/*.so" >/dev/null 2>&1; then
+        log "Local plugins found in $plugins_dir; disabling autoInstallPlugins"
+        sed -E 's/^autoInstallPlugins:[[:space:]]*true[[:space:]]*$/autoInstallPlugins: false/' \
+            "$DRASI_CFG_CI" > "$DRASI_CFG_CI.tmp" && mv "$DRASI_CFG_CI.tmp" "$DRASI_CFG_CI"
+    fi
 
     log "Patching config.json: delete_on_start/stop=false, data_store_path=$DATA_CACHE, source_path=$SCRIPT_DIR/dev_repo"
     jq --arg cache "$DATA_CACHE" --arg srcroot "$SCRIPT_DIR/dev_repo" \

@@ -4,10 +4,10 @@ Same end-to-end shape as `drasi_server_http/`, but the test service uses the
 **adaptive HTTP dispatcher** to optimise throughput, and the source/reaction
 ports are different.
 
-The Server configuration uses the native HTTP source and sink factories in its
-DrasiLib instance's single graph. The adaptive dispatcher, query text, ports and
-output templates keep their existing behavior; initial data arrives as ordinary
-inserts rather than a bootstrap callback.
+The Server configuration is one graph definition with the HTTP source and
+reaction plugins. The source has a fixed `id`, which the adaptive dispatcher's
+`source_id` in `config.json` names. Initial data arrives as ordinary inserts, so
+the queries declare `bootstrap: none`.
 
 ## What this test does
 
@@ -33,16 +33,17 @@ test-service  --adaptive HTTP--> Drasi Server  --HTTP reaction--> test-service
 
 ## Prerequisites
 
-- A matching local Server and the independent
-  `drasi-computation-source-http`/`drasi-computation-sink-http` libraries.
-  Build them from the matching drasi-core checkout with
-  `make build-native-network-plugins`; Server builds alone do not update plugins.
+- A Server built against the matching drasi-core checkout, and the plugin
+  libraries `drasi-source-http`, `drasi-reaction-http` and the query plugin
+  `drasi-transformer-query`, built from that drasi-core (for example
+  `make build-local-plugins` in drasi-server). Rebuilding the Server alone does
+  not rebuild its plugins.
 - This repository buildable via `cargo build --release`.
 
 ## 1. Start the external Drasi Server
 
-Run from this folder with the matching native library directory. Automatic
-legacy plugin installation is disabled.
+Run from this folder with the matching plugin library directory. Automatic
+plugin installation is disabled.
 
 ```bash
 <path/to/drasi-server> --config drasi_server_config.yaml \
@@ -53,7 +54,7 @@ Drasi Server will:
 
 - Bind its admin API on `0.0.0.0:8080` (override if it conflicts with the
   test service).
-- Start the HTTP webhook source `events-http` on `0.0.0.0:8081`.
+- Start the HTTP webhook source `events-http` on `127.0.0.1:8081`.
 - Auto-start the `building-comfort` query.
 - Auto-start the `http-webhook` HTTP reaction, POSTing results to
   `http://localhost:3000/events`.

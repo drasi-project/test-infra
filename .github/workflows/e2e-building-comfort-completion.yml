@@ -57,7 +57,7 @@ jobs:
           python3 -m unittest discover \
             -s test-infra/e2e-test-framework/examples/recovery_comparison \
             -p 'test_*.py'
-      - name: Build matching Server and gRPC libraries
+      - name: Build matching Server and plugin libraries
         run: |
           cargo build --locked --manifest-path drasi-server/Cargo.toml --bin drasi-server
           # Core's root lock is not tracked. Preserve the consumer's resolved
@@ -68,6 +68,12 @@ jobs:
           cargo build --manifest-path drasi-core/Cargo.toml \
             -p drasi-source-grpc -p drasi-reaction-grpc \
             --features drasi-source-grpc/dynamic-plugin,drasi-reaction-grpc/dynamic-plugin
+          # The query plugin evaluates the queries; the SSE reaction is the
+          # Server's live view, which reads the final snapshots.
+          for plugin in drasi-transformer-query drasi-reaction-sse; do
+            cargo build --manifest-path drasi-core/Cargo.toml --lib -p "$plugin" \
+              --features "$plugin/dynamic-plugin"
+          done
           cp drasi-core/Cargo.lock "$RESULTS/core-Cargo.lock"
           cp drasi-server/Cargo.lock "$RESULTS/server-Cargo.lock"
       - name: Build the actual test service and strict comparator
@@ -83,7 +89,7 @@ jobs:
               for repo in ("drasi-core", "drasi-server", "test-infra")
           }
           metadata["rustc"] = subprocess.check_output(["rustc", "--version"], text=True).strip()
-          metadata["profile"] = "debug; freshly built matching gRPC libraries"
+          metadata["profile"] = "debug; freshly built matching plugin libraries"
           Path(os.environ["RESULTS"], "build.json").write_text(json.dumps(metadata, indent=2))
           PY
       - name: Capture a genuinely completed 100000-input reference

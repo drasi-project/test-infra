@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use drasi_core::models::{
     Element, ElementMetadata, ElementPropertyMap, ElementReference, SourceChange,
 };
-use drasi_lib::context::workers::{
-    join_owned_worker_gracefully, spawn_owned_worker, WorkerCleanupError, WorkerCompletion,
+use drasi_lib::workers::{
+    join_owned_worker_gracefully, spawn_owned_scoped_worker, WorkerCleanupError, WorkerCompletion,
 };
 use std::{
     fmt,
@@ -28,8 +28,7 @@ use std::{
 use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
 
-use drasi_lib::{ComponentId, ComponentName};
-use drasi_source_application::ApplicationSourceHandle;
+use drasi_lib::{application::ApplicationSourceHandle, ComponentName};
 
 use test_data_store::{
     scripts::SourceChangeEvent,
@@ -42,7 +41,6 @@ use super::SourceChangeDispatcher;
 #[derive(Debug)]
 pub struct DrasiLibInstanceChannelSourceChangeDispatcherSettings {
     pub drasi_lib_instance_id: TestRunDrasiLibInstanceId,
-    pub source_id: ComponentId,
     pub source_name: ComponentName,
     pub buffer_size: usize,
 }
@@ -64,7 +62,6 @@ impl DrasiLibInstanceChannelSourceChangeDispatcherSettings {
         );
         Ok(Self {
             drasi_lib_instance_id,
-            source_id: definition.source_id.clone(),
             source_name: definition.source_name.clone(),
             buffer_size,
         })
@@ -103,16 +100,16 @@ impl DrasiLibInstanceChannelSourceChangeDispatcher {
     ) -> anyhow::Result<Self> {
         log::info!(
             "Creating DrasiLibInstanceChannelSourceChangeDispatcher for source '{}' on drasi-lib instance '{}'",
-            definition.source_id,
+            definition.source_name,
             definition.drasi_lib_instance_id
         );
 
         let settings =
             DrasiLibInstanceChannelSourceChangeDispatcherSettings::new(definition, storage)?;
         log::debug!(
-            "DrasiLibInstanceChannelSourceChangeDispatcher created with settings: drasi_lib_instance_id={:?}, source_id={}, buffer_size={}",
+            "DrasiLibInstanceChannelSourceChangeDispatcher created with settings: drasi_lib_instance_id={:?}, source_name={}, buffer_size={}",
             settings.drasi_lib_instance_id,
-            settings.source_id,
+            settings.source_name,
             settings.buffer_size
         );
 
@@ -161,7 +158,9 @@ impl DrasiLibInstanceChannelSourceChangeDispatcher {
                         .test_drasi_lib_instance_id,
                 )
                 .context("application dispatcher instance is unavailable")?;
-            instance.get_source_handle(&self.settings.source_id).await?
+            instance
+                .get_source_handle(self.settings.source_name.as_str())
+                .await?
         };
         self.start_receiver(source_handle).await
     }
@@ -171,14 +170,14 @@ impl DrasiLibInstanceChannelSourceChangeDispatcher {
         source: ApplicationSourceHandle,
     ) -> Result<mpsc::Sender<Vec<SourceChange>>> {
         let (sender, mut receiver) = mpsc::channel::<Vec<SourceChange>>(self.settings.buffer_size);
-        let id = self.settings.source_id.clone();
-        spawn_owned_worker(&self.receiver_task, async move {
+        let name = self.settings.source_name.clone();
+        spawn_owned_scoped_worker(&self.receiver_task, async move {
             while let Some(changes) = receiver.recv().await {
                 for change in changes {
                     source
                         .send(change)
                         .await
-                        .with_context(|| format!("application input '{id}' failed"))?;
+                        .with_context(|| format!("application input '{name}' failed"))?;
                 }
             }
             Ok(())

@@ -46,9 +46,9 @@ whichever variants run.
 | `drasi_lib` / `http_standard` / `grpc_standard` | checked | Include that variant in the matrix. |
 | `http_adaptive` / `grpc_adaptive` | unchecked | Include the adaptive variants. |
 | `batching_speed` | `medium` | Adaptive batching preset (adaptive variants only). |
-| `query_tuning` | `medium` | Query capacity preset (priority/dispatch buffers, bootstrap buffer). Perf only &mdash; results must not change. |
-| `persist_index` | unchecked | Use the built-in RocksDB persistent index. |
-| `state_store` | unchecked | Use the redb plugin state store. |
+| `query_tuning` | `medium` | Query capacity preset (the capacities of each query's input pipes and its reactions' input pipes). Perf only &mdash; results must not change. |
+| `persist_index` | unchecked | Keep the queries' indexes in a durable RocksDB store. |
+| `state_store` | unchecked | Keep the sources' and reactions' state in a durable RocksDB store. |
 | `drasi_server_version` | empty | drasi-server release tag (e.g. `v0.1.5`). Only used when the two below are both empty. Empty = latest. |
 | `drasi_server_repo` | empty | drasi-server repo (`owner/name`) to **build from source**. Empty falls back to `drasi-project/drasi-server`. |
 | `drasi_server_ref` | empty | drasi-server branch/tag/SHA to **build from source**. Empty with a repo set = that repo's default branch. |

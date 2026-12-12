@@ -34,14 +34,14 @@ fi
 request() { printf '%s\n' "$RESPONSE"; }
 ADMIN_URL=http://unused
 SERVICE_URL=http://unused
-RESPONSE='{"success":true,"data":[{"Ordinal":2},{"Ordinal":1}]}'
+RESPONSE='[{"operation":"ADD","after":{"Ordinal":2}},{"operation":"ADD","after":{"Ordinal":1}}]'
 snapshot_probe 2
 for RESPONSE in \
-    '{"success":true,"data":[]}' \
-    '{"success":true,"data":[{"Ordinal":1}]}' \
-    '{"success":true,"data":[{"Ordinal":1},{"Ordinal":1}]}' \
-    '{"success":true,"data":[{"Ordinal":1},{"Ordinal":2},{"Ordinal":3}]}' \
-    '{"success":false,"data":[]}'; do
+    '[]' \
+    '[{"operation":"ADD","after":{"Ordinal":1}}]' \
+    '[{"operation":"ADD","after":{"Ordinal":1}},{"operation":"ADD","after":{"Ordinal":1}}]' \
+    '[{"operation":"ADD","after":{"Ordinal":1}},{"operation":"ADD","after":{"Ordinal":2}},{"operation":"ADD","after":{"Ordinal":3}}]' \
+    '{"code":"UPSTREAM_UNAVAILABLE","message":"The live view could not be opened"}'; do
     if snapshot_probe 2 2>/dev/null; then fail 'Invalid snapshot accepted'; fi
 done
 RESPONSE='{"reaction_observer":{"status":"Running","error_message":null,"result_summary":{"reaction_invocation_count":2}}}'

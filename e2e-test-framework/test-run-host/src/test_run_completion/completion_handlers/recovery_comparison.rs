@@ -380,7 +380,8 @@ mod tests {
         }).to_string()).await.unwrap();
         tokio::fs::write(
             root.join("snapshot.json"),
-            json!({"success":true, "data":[{"value":2}, {"value":1}]}).to_string(),
+            json!([{"operation":"ADD","after":{"value":2}}, {"operation":"ADD","after":{"value":1}}])
+                .to_string(),
         )
         .await
         .unwrap();
@@ -542,7 +543,7 @@ mod tests {
         let fixture = fixture().await;
         tokio::fs::write(
             fixture.root.join("snapshot.json"),
-            json!({"success":false,"data":[]}).to_string(),
+            json!({"code":"UPSTREAM_UNAVAILABLE","message":"no snapshot"}).to_string(),
         )
         .await
         .unwrap();
@@ -599,7 +600,10 @@ mod tests {
         let app = axum::Router::new().route(
             "/snapshot",
             axum::routing::get(|| async {
-                axum::Json(json!({"success":true,"data":[{"value":1},{"value":2}]}))
+                axum::Json(json!([
+                    {"operation":"ADD","after":{"value":1}},
+                    {"operation":"ADD","after":{"value":2}}
+                ]))
             }),
         );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

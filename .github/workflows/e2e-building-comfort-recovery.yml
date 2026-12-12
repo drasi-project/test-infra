@@ -42,7 +42,7 @@ on:
         type: boolean
         default: true
       state_store:
-        description: "Use the redb plugin state store. Required for recovery; disabling fails validation."
+        description: "Keep component state in a durable RocksDB store. Required for recovery; disabling fails validation."
         type: boolean
         default: true
       bootstrap_size:
@@ -83,7 +83,7 @@ on:
         type: string
         default: "20000"
       query_tuning:
-        description: "Query capacity: priorityQueueCapacity (drives priority/dispatch/bootstrap buffers)."
+        description: "Query capacity: the capacity of each query's input pipes (its reactions' input pipes get a tenth)."
         type: choice
         options:
           - "1000"

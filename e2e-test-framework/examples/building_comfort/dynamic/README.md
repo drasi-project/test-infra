@@ -85,7 +85,7 @@ signal, not a config nuisance.
 | --- | --- | --- | --- | --- | --- |
 | Source adaptive batching | `BATCHING_SPEED` | `batching_speed` | low / medium / high (**medium**) | adaptive source `config.adaptive.maxBatchSize`/`maxWaitMs` / gRPC adaptive dispatcher `batch_size`+`batch_timeout_ms` | adaptive variants only |
 | Query capacity | `QUERY_TUNING` | `query_tuning` | low / medium / high (**medium**) | the capacity of every query's input pipes (its input queue, formerly `priorityQueueCapacity`) and of its reactions' input pipes (its output queue, formerly `dispatchBufferCapacity`), `inputs[].pipe.capacity`. With `persist_index` the queries read the source's durable journal, whose capacity is `WAL_MAX_EVENTS`. | all dynamic |
-| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | queries' indexes in the durable store (`defaults.storage.transformers`) + the source's durable journal (`admission`) | all dynamic |
+| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | queries' indexes in the durable store (`defaults.storage.transformers`) + the source's durable journal (`admission`) + a configuration store under `./data` (`configurationStore`), which keeps the components' IDs across a restart | all dynamic |
 | State store | `STATE_STORE` | `state_store` | true / false (**false**) | sources' and reactions' state in the durable store (`defaults.storage`) | all dynamic |
 
 `medium` (batching/query) and `false` (index/state store) equal the committed

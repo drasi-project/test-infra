@@ -1101,10 +1101,12 @@ patch_configs() {
             "$DRASI_CFG_CI" > "$DRASI_CFG_CI.tmp" && mv "$DRASI_CFG_CI.tmp" "$DRASI_CFG_CI"
     fi
 
-    # Recovery needs the server to restore its component definitions on restart,
-    # so flip persistConfig to true for a crash-injection run. The base yamls ship
-    # persistConfig: false; without this the restarted server comes back bare.
-    # Skipped for the non-persistent control run (nothing to restore anyway).
+    # Recovery needs the server to restore its component definitions on restart.
+    # The persistence profiles keep them in their configuration store under
+    # ./data; a crash-injection run also flips persistConfig to true, so the
+    # restarted server's config file holds them as well (the base yamls ship
+    # persistConfig: false). Skipped for the non-persistent control run
+    # (nothing to restore anyway).
     if [[ "$CRASH_INJECT" == "drain" && "$SERVER_PERSIST_INDEX" == "true" ]]; then
         if grep -qE '^persistConfig:' "$DRASI_CFG_CI"; then
             sed -E 's/^persistConfig:[[:space:]]*false[[:space:]]*$/persistConfig: true/' \

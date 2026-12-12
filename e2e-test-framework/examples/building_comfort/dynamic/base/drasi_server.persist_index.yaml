@@ -29,8 +29,19 @@ plugins:
 # One instance whose definition declares no components: the driver applies them
 # through the REST API. The HTTP source has a fixed `id`, because the
 # framework's Http dispatcher posts to /sources/<source id>/events.
+#
+# The queries keep data in `durable` under their component IDs, so the instance
+# keeps its configuration, with the IDs Server allocates, in a configuration
+# store under ./data as well: a restart that keeps ./data restores every
+# applied component with its ID and finds its data (a memory configuration
+# store would give the queries new IDs, and Server refuses that). The driver
+# removes ./data before each fresh start.
 instances:
-  - definition:
+  - configurationStore:
+      kind: redb
+      path: ./data/configuration.redb
+      keyFile: ./data/configuration.key
+    definition:
       version: 1
       instance:
         id: building-comfort-dynamic

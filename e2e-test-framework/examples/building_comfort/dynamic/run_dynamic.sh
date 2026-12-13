@@ -1373,12 +1373,12 @@ inject_crash_and_restart() {
     # API wraps the list as {"success":..,"data":[..]}, so read .data (falling back
     # to a bare array / .queries for older shapes).
     local qcount
-    qcount="$(curl -fsS "${DRASI_INSTANCE_API}/queries" 2>/dev/null \
+    qcount="$(curl -fsS "${DRASI_INSTANCE_API}/continuous-models" 2>/dev/null \
         | jq -r 'if has("data") then (.data | length)
                  elif type=="array" then length
                  elif has("queries") then (.queries | length)
                  else 0 end' 2>/dev/null || echo 0)"
-    log "Post-recovery component check: /queries reports $qcount query(ies)"
+    log "Post-recovery component check: /continuous-models reports $qcount query(ies)"
     if [[ "${qcount:-0}" == "0" ]]; then
         case "$CRASH_REAPPLY_COMPONENTS" in
             auto)
@@ -1458,7 +1458,7 @@ check_plugins() {
            && ! grep -qE "\[cdylib\] source: ${src_kind}([[:space:]]|\$)" "$drasi_log" 2>/dev/null; then
             missing=1
         fi
-        if ! printf '%s' "$kinds_json" | jq -e --arg k "$qry_kind" '[.transformers[]?.kind] | index($k)' >/dev/null 2>&1; then
+        if ! printf '%s' "$kinds_json" | jq -e --arg k "$qry_kind" '[.continuousModels[]?.kind] | index($k)' >/dev/null 2>&1; then
             missing=1
         fi
         for kind in "${rxn_kinds[@]}"; do
@@ -1488,7 +1488,7 @@ check_plugins() {
     done
 
     log "ERROR: required plugins not available after ${timeout}s."
-    log "       Needed: source '$src_kind', query '$qry_kind' (drasi-transformer-query), reactions [${rxn_kinds[*]}]."
+    log "       Needed: source '$src_kind', query '$qry_kind' (drasi-continuous-query), reactions [${rxn_kinds[*]}]."
     log "       API reported: sources=[${have_sources}] reactions=[${have_reactions}];"
     log "       server log had no matching '[cdylib] <type>: <kind>' load lines either."
 
@@ -1595,7 +1595,7 @@ apply_server_components() {
             log "  -> query $qid (input reads the source's durable journal, capacity=$WAL_MAX_EVENTS)"
         fi
         log "  -> query $qid outboxCapacity=$(printf '%s' "$q_body" | jq -r '.config.outboxCapacity // "plugin default"')"
-        drasi_apply "/queries" "$q_body"
+        drasi_apply "/continuous-models" "$q_body"
     done < <(jq -c --argjson sel "$SELECTED_QUERIES_JSON" "$q_select" "$qry_file")
 
     log "Applying reactions from $SERVER_REACTIONS_FILE"
@@ -1612,7 +1612,7 @@ apply_server_components() {
 
     log "Component snapshot:"
     curl -fsS "${DRASI_INSTANCE_API}/sources"   | jq -c '.' || true
-    curl -fsS "${DRASI_INSTANCE_API}/queries"   | jq -c '.' || true
+    curl -fsS "${DRASI_INSTANCE_API}/continuous-models" | jq -c '.' || true
     curl -fsS "${DRASI_INSTANCE_API}/reactions" | jq -c '.' || true
 
     # The source's ingress port must be listening before the test-service
@@ -1760,9 +1760,9 @@ reaction_total_count() {
 # query (a JSON array of ADD changes) into $ARTIFACTS_DIR.
 probe_query_results() {
     local qids qid out n
-    qids="$(curl -fsS "${DRASI_INSTANCE_API}/queries" 2>/dev/null | jq -r '(.data // .)[]?.name' 2>/dev/null)"
+    qids="$(curl -fsS "${DRASI_INSTANCE_API}/continuous-models" 2>/dev/null | jq -r '(.data // .)[]?.name' 2>/dev/null)"
     if [[ -z "$qids" ]]; then
-        log "probe_query_results: no queries returned by ${DRASI_INSTANCE_API}/queries"
+        log "probe_query_results: no queries returned by ${DRASI_INSTANCE_API}/continuous-models"
         return 0
     fi
     for qid in $qids; do

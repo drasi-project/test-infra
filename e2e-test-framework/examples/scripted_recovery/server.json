@@ -54,7 +54,7 @@
             }
           }
         },
-        "transformers": {
+        "continuousModels": {
           "items": {
             "kind": "drasi.query/indexed",
             "bootstrap": "none",

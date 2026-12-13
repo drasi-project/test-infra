@@ -830,6 +830,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "drasi-continuous-query"
+version = "0.11.3"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "drasi-core",
+ "drasi-middleware",
+ "drasi-plugin-sdk",
+ "drasi-query-common",
+ "log",
+ "ordered-float",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "drasi-contracts"
 version = "0.11.3"
 dependencies = [
@@ -1077,26 +1097,6 @@ version = "0.3.6"
 dependencies = [
  "drasi-query-ast",
  "peg",
-]
-
-[[package]]
-name = "drasi-transformer-query"
-version = "0.11.3"
-dependencies = [
- "anyhow",
- "async-stream",
- "async-trait",
- "bytes",
- "chrono",
- "drasi-core",
- "drasi-middleware",
- "drasi-plugin-sdk",
- "drasi-query-common",
- "log",
- "ordered-float",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -4022,11 +4022,11 @@ dependencies = [
  "derive_more",
  "drasi-comms-abstractions",
  "drasi-comms-dapr",
+ "drasi-continuous-query",
  "drasi-core",
  "drasi-core-types",
  "drasi-host-sdk",
  "drasi-lib",
- "drasi-transformer-query",
  "env_logger",
  "futures",
  "generational-arena",

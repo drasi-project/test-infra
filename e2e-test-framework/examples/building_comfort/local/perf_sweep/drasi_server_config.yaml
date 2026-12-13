@@ -9,7 +9,7 @@
 # The source has a fixed `id`, because the test framework's Http dispatchers
 # post to /sources/<source id>/events (run_sweep.sh sets their `endpoint` or
 # `source_id` to it). The plugins directory must hold the query plugin
-# (drasi-transformer-query) beside the HTTP source and reaction plugins.
+# (drasi-continuous-query) beside the HTTP source and reaction plugins.
 
 apiVersion: drasi.io/v1
 host: "0.0.0.0"
@@ -38,7 +38,7 @@ instances:
             host: 127.0.0.1
             port: 9000
             timeoutMs: 60000
-      transformers:
+      continuousModels:
         building-comfort:
           kind: drasi.query/indexed
           inputs: [facilities-db]

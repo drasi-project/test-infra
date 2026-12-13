@@ -179,7 +179,7 @@ The framework deploys as a Drasi SourceProvider:
 - Dispatcher/handler kinds: `DrasiServerChannel` → `DrasiLibInstanceChannel`, `DrasiServerCallback` → `DrasiLibInstanceCallback`.
 - Removed `DrasiServerApi` source dispatcher; embedded drasi-lib instances do not expose an HTTP endpoint.
 
-In this development workspace, the embedded instance uses `drasi-lib`, `drasi-core`, the Host SDK and the query plugin (`drasi-transformer-query`, registered in process) from the sibling `drasi-core` checkout through direct path dependencies in `test-run-host/Cargo.toml`. The removed `test_run_overrides.execution_mode` selector is rejected, including `componentGraph`, `computationGraph`, and null values; omit the field. Runtime overrides support `log_level` only (the instance's component log filter). Inspect `/api/test_runs/<run-id>/drasi_lib_instances/<instance-id>/runtime` for the informational `execution_mode: "computationGraph"` identifier and live `running` status.
+In this development workspace, the embedded instance uses `drasi-lib`, `drasi-core`, the Host SDK and the query plugin (`drasi-continuous-query`, registered in process) from the sibling `drasi-core` checkout through direct path dependencies in `test-run-host/Cargo.toml`. The removed `test_run_overrides.execution_mode` selector is rejected, including `componentGraph`, `computationGraph`, and null values; omit the field. Runtime overrides support `log_level` only (the instance's component log filter). Inspect `/api/test_runs/<run-id>/drasi_lib_instances/<instance-id>/runtime` for the informational `execution_mode: "computationGraph"` identifier and live `running` status.
 
 Each instance is configured by one DrasiLib graph definition (`config.definition`). Schema shape:
 
@@ -194,7 +194,7 @@ Each instance is configured by one DrasiLib graph definition (`config.definition
       "definition": {
         "version": 1,
         "sources": {"source1": {"kind": "application"}},
-        "transformers": {
+        "continuousModels": {
           "query1": {
             "kind": "drasi.query/indexed",
             "bootstrap": "none",

@@ -18,7 +18,7 @@ drasi-core-types = { path = "../../../drasi-core/core-types", features = ["opena
 # The query plugin (`drasi.query/indexed`), registered in process through the Host SDK.
 # All middleware, using system libjq instead of bundled-jq.
 drasi-host-sdk = { path = "../../../drasi-core/components/host-sdk" }
-drasi-transformer-query = { path = "../../../drasi-core/components/transformers/query", features = ["middleware-jq"] }
+drasi-continuous-query = { path = "../../../drasi-core/components/continuous-models/query", features = ["middleware-jq"] }
 
 drasi-comms-abstractions = { path = "../infrastructure/comms-abstractions" }
 drasi-comms-dapr = { path = "../infrastructure/comms-dapr" }

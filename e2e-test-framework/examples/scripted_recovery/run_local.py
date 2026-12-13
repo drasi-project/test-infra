@@ -228,7 +228,7 @@ class Scenario:
                         "kind": "drasi.network/grpc-source", "id": "40000000-0000-4000-8000-000000000001",
                         "admission": {"storage": "durable", "capacity": 1000},
                         "config": {"host": "127.0.0.1", "port": args.source_port}}},
-                    "transformers": {"items": {
+                    "continuousModels": {"items": {
                         "kind": "drasi.query/indexed", "bootstrap": "none", "inputs": ["script-db"],
                         "config": {"query": "MATCH (item:Item) RETURN item.ordinal AS Ordinal",
                                    "outboxCapacity": 1000}}},

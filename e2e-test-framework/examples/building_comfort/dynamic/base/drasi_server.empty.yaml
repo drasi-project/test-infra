@@ -11,7 +11,7 @@
 # here. To exercise a different transport (e.g. HTTP), the driver posts
 # different component JSON; the plugins directory must hold every plugin any
 # applied component can reference, including the query plugin
-# (drasi-transformer-query), built from the drasi-core the Server was built with.
+# (drasi-continuous-query), built from the drasi-core the Server was built with.
 #
 # Run from this folder:
 #   <path/to>/bin/drasi-server --config base/drasi_server.empty.yaml

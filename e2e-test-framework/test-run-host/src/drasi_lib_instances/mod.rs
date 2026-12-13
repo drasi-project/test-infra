@@ -347,11 +347,11 @@ impl TestRunDrasiLibInstance {
         }
         let mut plugins = PluginRegistry::new();
         plugins.register_plugin(PluginLibrary::from_definition(
-            drasi_transformer_query::plugin()?,
+            drasi_continuous_query::plugin()?,
         )?)?;
         let resources = HostManagementResources::new(
             &plugins,
-            drasi_transformer_query::default_middleware_registry(),
+            drasi_continuous_query::default_middleware_registry(),
         )?;
         Ok(builder
             .with_component_factories(plugins.factory_registry()?)

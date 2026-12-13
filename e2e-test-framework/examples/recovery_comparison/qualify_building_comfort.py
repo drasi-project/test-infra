@@ -323,7 +323,7 @@ def qualify(args):
         # The query plugin evaluates the queries; the SSE reaction is the
         # Server's live view, which reads the final snapshots.
         for library in ("libdrasi_source_grpc", "libdrasi_reaction_grpc",
-                        "libdrasi_transformer_query", "libdrasi_reaction_sse"):
+                        "libdrasi_continuous_query", "libdrasi_reaction_sse"):
             matches = [path for path in args.plugins_dir.glob(library + ".*") if path.suffix in (".so", ".dylib")]
             if len(matches) != 1:
                 raise ValueError(f"Require one rebuilt {library} shared library")
@@ -361,7 +361,7 @@ def qualify(args):
         server = Child(command, server_root, output / "server.log")
         children.append(server)
         wait_until("Server startup", lambda: request(admin + "/health"), [server], 120)
-        for kind, values in (("sources", [source]), ("queries", queries), ("reactions", reactions)):
+        for kind, values in (("sources", [source]), ("continuous-models", queries), ("reactions", reactions)):
             for value in values:
                 request(api + "/" + kind, value, "POST")
         framework = Child(
@@ -378,7 +378,7 @@ def qualify(args):
             server = Child(command, server_root, output / "server-restarted.log")
             children.append(server)
             wait_until("Server reconstruction", lambda: request(admin + "/health"), [server, framework], 120)
-            restored = request(api + "/queries")["data"]
+            restored = request(api + "/continuous-models")["data"]
             if {query["name"] for query in restored} != set(QUERIES):
                 raise ValueError("Restart did not restore both queries; reapplying is forbidden")
             cursors = wait_until(

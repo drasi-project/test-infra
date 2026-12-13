@@ -55,7 +55,7 @@ fn run_config(test_drasi_lib_instance_id: &str) -> TestRunDrasiLibInstanceConfig
 /// `(name, query)` reading it, and the application reaction `observer`
 /// reading every query.
 pub(crate) fn query_definition(queries: &[(&str, &str)]) -> Value {
-    let transformers = queries
+    let models = queries
         .iter()
         .map(|(name, query)| {
             (
@@ -73,7 +73,7 @@ pub(crate) fn query_definition(queries: &[(&str, &str)]) -> Value {
     json!({
         "version": 1,
         "sources": {"input": {"kind": "application"}},
-        "transformers": transformers,
+        "continuousModels": models,
         "reactions": {
             "observer": {"kind": "application", "completion": "accepted", "inputs": names}
         },
@@ -451,12 +451,12 @@ async fn failed_start_reports_the_definition_error() -> Result<()> {
     let (instance, _directory) = native_instance(json!({
         "version": 1,
         "sources": {"input": {"kind": "application"}},
-        "transformers": {"relay": {"kind": "application", "inputs": ["input"]}},
+        "continuousModels": {"relay": {"kind": "application", "inputs": ["input"]}},
     }))?;
     let error = instance
         .start()
         .await
-        .expect_err("an application transformer must fail visibly");
+        .expect_err("an application continuous model must fail visibly");
     assert!(
         error
             .to_string()

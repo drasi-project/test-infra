@@ -85,7 +85,7 @@ signal, not a config nuisance.
 | --- | --- | --- | --- | --- | --- |
 | Source adaptive batching | `BATCHING_SPEED` | `batching_speed` | low / medium / high (**medium**) | adaptive source `config.adaptive.maxBatchSize`/`maxWaitMs` / gRPC adaptive dispatcher `batch_size`+`batch_timeout_ms` | adaptive variants only |
 | Query capacity | `QUERY_TUNING` | `query_tuning` | low / medium / high (**medium**) | the capacity of every query's input pipes (its input queue, formerly `priorityQueueCapacity`) and of its reactions' input pipes (its output queue, formerly `dispatchBufferCapacity`), `inputs[].pipe.capacity`. With `persist_index` the queries read the source's durable journal, whose capacity is `WAL_MAX_EVENTS`. | all dynamic |
-| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | queries' indexes in the durable store (`defaults.storage.transformers`) + the source's durable journal (`admission`) + a configuration store under `./data` (`configurationStore`), which keeps the components' IDs across a restart | all dynamic |
+| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | queries' indexes in the durable store (`defaults.storage.continuousModels`) + the source's durable journal (`admission`) + a configuration store under `./data` (`configurationStore`), which keeps the components' IDs across a restart | all dynamic |
 | State store | `STATE_STORE` | `state_store` | true / false (**false**) | sources' and reactions' state in the durable store (`defaults.storage`) | all dynamic |
 
 `medium` (batching/query) and `false` (index/state store) equal the committed
@@ -109,7 +109,7 @@ base yaml under `base/`:
 | `persist_index` | `state_store` | Base yaml | Effect |
 | --- | --- | --- | --- |
 | false | false | `drasi_server.empty.yaml` | Every component's state in memory (baseline). |
-| true | false | `drasi_server.persist_index.yaml` | The queries' indexes are kept in the durable store `durable` (built-in RocksDB, `defaults.storage.transformers`). The driver also gives the source a **durable journal** in that store (`admission`, capacity `WAL_MAX_EVENTS`, default 500000), so the queries' input can be replayed after a restart. |
+| true | false | `drasi_server.persist_index.yaml` | The queries' indexes are kept in the durable store `durable` (built-in RocksDB, `defaults.storage.continuousModels`). The driver also gives the source a **durable journal** in that store (`admission`, capacity `WAL_MAX_EVENTS`, default 500000), so the queries' input can be replayed after a restart. |
 | false | true | `drasi_server.state_store.yaml` | The sources' and reactions' state is kept in the durable store (`defaults.storage`). |
 | true | true | `drasi_server.persist_index_state_store.yaml` | Both of the above. |
 

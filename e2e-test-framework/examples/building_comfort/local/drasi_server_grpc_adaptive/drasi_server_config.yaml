@@ -2,7 +2,7 @@
 #
 # One instance, described by its graph definition. The Server's plugins
 # directory must hold the gRPC source and gRPC reaction plugins and the query plugin
-# (drasi-transformer-query), built from the drasi-core the Server was built
+# (drasi-continuous-query), built from the drasi-core the Server was built
 # with.
 #
 # The source has a fixed `id`, because the test framework's Grpc dispatcher
@@ -35,7 +35,7 @@ instances:
             port: 50051
             timeoutMs: 60000
             ingressCapacity: 10000
-      transformers:
+      continuousModels:
         # The generator supplies initial state as ordinary inserts, so the
         # queries start empty and follow changes.
         building-comfort:

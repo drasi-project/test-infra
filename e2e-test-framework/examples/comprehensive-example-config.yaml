@@ -90,8 +90,8 @@ data_store:
                   version: 1
                   sources:
                     test-db: {kind: application}
-                  transformers:
-                    # Continuous queries are transformers of the query plugin's kind
+                  continuousModels:
+                    # Continuous Queries are continuous models of the query plugin's kind
                     active-items:
                       kind: drasi.query/indexed
                       # Application sources supply no starting state

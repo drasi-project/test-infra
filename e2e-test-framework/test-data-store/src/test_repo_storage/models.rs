@@ -719,7 +719,7 @@ pub struct DrasiLibInstanceConfig {
     pub log_level: Option<String>,
 
     /// The instance's graph definition (`version: 1`, `sources`,
-    /// `transformers`, `reactions`, ...). The test host supplies its
+    /// `continuousModels`, `reactions`, ...). The test host supplies its
     /// `application` sources and reactions, which source dispatchers and
     /// reaction handlers name.
     pub definition: serde_json::Value,

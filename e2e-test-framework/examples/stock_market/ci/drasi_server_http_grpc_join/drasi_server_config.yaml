@@ -22,7 +22,7 @@
 # The instance is one graph definition. Both sources have a fixed `id`: the
 # test framework's Http dispatcher posts to /sources/<source id>/events and its
 # Grpc dispatcher sends the source id with each event (see config.json). The plugins directory must
-# hold the query plugin (drasi-transformer-query) and the HTTP/gRPC source and
+# hold the query plugin (drasi-continuous-query) and the HTTP/gRPC source and
 # HTTP reaction plugins built from the same drasi-core.
 #
 # Run from this folder using either:
@@ -70,7 +70,7 @@ instances:
             host: 127.0.0.1
             port: 50051
             timeoutMs: 60000
-      transformers:
+      continuousModels:
         # Cross-source synthetic join: only emit prices for stocks that are in
         # the watchlist. `joins` creates a virtual :WATCHES edge between any
         # WatchlistItem (from watchlist-db) and any Stock (from

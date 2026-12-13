@@ -89,9 +89,9 @@ its query state from them.
 
   In either case the `source/http`, `source/grpc`, `reaction/http`, and
   `reaction/log` plugins are fetched automatically
-  (`autoInstallPlugins: true`). The query is a `drasi.query/indexed`
-  transformer, so the Server's plugins directory must also hold the query
-  plugin (`drasi-transformer-query`), for example from
+  (`autoInstallPlugins: true`). The query is a Continuous Query (`drasi.query/indexed`),
+  so the Server's plugins directory must also hold the query
+  plugin (`drasi-continuous-query`), for example from
   `make build-local-plugins` in a drasi-server checkout beside drasi-core.
   Plugins must come from the drasi-core the Server was built with.
 - This repository buildable via `cargo build --release`.

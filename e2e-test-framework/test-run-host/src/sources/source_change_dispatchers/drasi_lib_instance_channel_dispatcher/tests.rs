@@ -1,7 +1,7 @@
 use super::*;
 use drasi_lib::application::ApplicationSource;
 use drasi_lib::graph::{
-    CancellationToken, Component, EnvelopeSource, GraphChangeCodec, OperationScope,
+    CancellationToken, Component, EnvelopeSource, GraphChangeCodec, OperationScope, PortId,
     QueryChangeCodec, StartContext, StopContext, StopMode, StreamId,
 };
 use drasi_lib::{ComponentId, ComponentName};
@@ -16,7 +16,11 @@ fn scope() -> OperationScope {
 }
 
 async fn start(source: &mut ApplicationSource) -> Result<()> {
-    source.start(&StartContext::new(scope())).await
+    // The graph assigns every output an incarnation at a start.
+    let incarnations = [(PortId::try_new("out")?, 1)].into_iter().collect();
+    source
+        .start(&StartContext::new(scope()).with_output_incarnations(incarnations))
+        .await
 }
 
 async fn stop(source: &mut ApplicationSource) -> Result<()> {

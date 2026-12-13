@@ -1105,7 +1105,7 @@ reactions:
 An embedded `DrasiLib` instance runs inside `test-service`, not as a separate Drasi
 Server. Its test definition contains `test_drasi_lib_instance_id` and `config`
 with an optional `log_level` and the instance's graph `definition` (the DrasiLib
-graph definition format: `version: 1`, `sources`, `transformers`, `reactions`,
+graph definition format: `version: 1`, `sources`, `continuousModels`, `reactions`,
 ...). For inline definitions, the location is
 `data_store.test_repos[].local_tests[].drasi_lib_instances[]`.
 
@@ -1119,7 +1119,7 @@ drasi_lib_instances:
         instance: {allowExternalComponentIds: true}
         sources:
           facilities-db: {kind: application}
-        transformers:
+        continuousModels:
           all-rooms:
             kind: drasi.query/indexed
             id: 10000000-0000-4000-8000-000000000101
@@ -1135,14 +1135,14 @@ drasi_lib_instances:
 ```
 
 The test host builds the instance from the definition at each start. Queries are
-transformers of the query plugin's kind, `drasi.query/indexed`, which the host
+Continuous Queries, continuous models of the query plugin's kind, `drasi.query/indexed`, which the host
 registers in process. Query results leave the instance only through reactions.
 The host supplies the definition's `application` sources and reactions:
 `DrasiLibInstanceChannel` source dispatchers send changes to an application
 source, and `DrasiLibInstance*` output handlers read an application reaction, each
 by the component's name. An application component has no `id` in a definition,
 and an application reaction declares its `completion` (`accepted`). Other
-application roles (transformers, bootstrap providers, services) are refused.
+application roles (continuous models, bootstrap providers, services) are refused.
 Application sources supply no starting state, so their queries declare
 `bootstrap: none`. A component that needs a stable UUID (for example a query
 whose `query_id` appears in hashed results) declares `id` with

@@ -1264,10 +1264,10 @@ instance; a stopped or not-yet-started instance returns an error, not a
 configuration-only report.
 
 For ComputationGraph itself, see the core
-[design](https://github.com/drasi-project/drasi-core/blob/agentofreality-parallel-computation-graph/lib/docs/computation-graph-design.md),
-[usage](https://github.com/drasi-project/drasi-core/blob/agentofreality-parallel-computation-graph/lib/docs/computation-graph-usage.md),
-and [configuration](https://github.com/drasi-project/drasi-core/blob/agentofreality-parallel-computation-graph/lib/docs/computation-graph-configuration.md)
-guides. This README covers the harness-specific configuration.
+[developer guide](https://github.com/drasi-project/drasi-core/blob/agentofreality-parallel-computation-graph/lib/docs/developer-guide/README.md),
+its [settings reference](https://github.com/drasi-project/drasi-core/blob/agentofreality-parallel-computation-graph/lib/docs/developer-guide/README.md#appendix-d-settings-reference)
+and the [maintainers guide](https://github.com/drasi-project/drasi-core/blob/agentofreality-parallel-computation-graph/lib/docs/computation-graph-maintainers-guide.md).
+This README covers the harness-specific configuration.
 
 ---
 

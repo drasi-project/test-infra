@@ -1,8 +1,8 @@
 use super::*;
 use drasi_lib::application::ApplicationSource;
 use drasi_lib::graph::{
-    CancellationToken, Component, EnvelopeSource, GraphChangeCodec, OperationScope, PortId,
-    QueryChangeCodec, StartContext, StopContext, StopMode, StreamId,
+    CancellationToken, Component, GraphChangeCodec, OperationScope, PortId, QueryChangeCodec,
+    Source, StartContext, StopContext, StopMode, StreamId,
 };
 use drasi_lib::{ComponentId, ComponentName};
 use serde_json::{json, Value};

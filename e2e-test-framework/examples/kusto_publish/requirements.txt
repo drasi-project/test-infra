@@ -1,0 +1,3 @@
+azure-kusto-data==6.0.6
+azure-kusto-ingest==6.0.6
+opentelemetry-proto==1.46.1

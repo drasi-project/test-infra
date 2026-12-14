@@ -133,6 +133,13 @@
 #                         block and scrapes nothing.
 #   METRICS_ENDPOINT      scrape URL (http://127.0.0.1:$DRASI_ADMIN_PORT/metrics)
 #   METRICS_SCRAPE_INTERVAL_SECS  seconds between scrapes (2)
+#   SERVER_TRACING        on|off (off). on (needs SERVER_TELEMETRY=on) adds an
+#                         OTLP/HTTP tracing block to the server config and runs a
+#                         local receiver that saves the server's raw trace
+#                         exports into $ARTIFACTS_DIR/server_traces/ (see
+#                         examples/server_metrics/README.md)
+#   TRACE_SAMPLE_RATIO    fraction of traces the server samples, in (0, 1] (0.01)
+#   TRACE_RECEIVER_PORT   trace receiver port on 127.0.0.1 (4318)
 #   DRASI_SERVER_DIR / DRASI_CORE_DIR  drasi-server / drasi-core checkouts whose
 #                         commits label the metrics (default: the checkout that
 #                         holds DRASI_SERVER_BIN, and ../drasi-core next to it)
@@ -314,7 +321,7 @@ DRASI_BUILD_SOURCE=""
 
 log() { echo "[dyn] $*"; }
 
-# Server metrics collection (sm_* helpers).
+# Server metrics and trace collection (sm_* / st_* helpers).
 # shellcheck source=../../server_metrics/server_metrics.sh
 source "$REPO_ROOT/e2e-test-framework/examples/server_metrics/server_metrics.sh"
 
@@ -380,10 +387,12 @@ cleanup() {
             kill -KILL "$pid" 2>/dev/null
         fi
     done
-    # The scraper outlives the server so shutdown is covered. Summarize before
-    # the logs are copied so a summary error still lands in logs/scraper.log.
+    # The scraper outlives the server so shutdown is covered, and so does the
+    # trace receiver, to catch the server's final export. Summarize before the
+    # logs are copied so a summary error still lands in logs/scraper.log.
     sm_event server_stopped
     sm_stop
+    st_stop
     sm_summarize "$DATA_CACHE"
     [[ -d "$DATA_CACHE" ]] && { rm -rf "$ARTIFACTS_DIR/test_data_cache"; cp -R "$DATA_CACHE" "$ARTIFACTS_DIR/test_data_cache" 2>/dev/null; }
     [[ -d "$LOG_DIR"   ]] && { rm -rf "$ARTIFACTS_DIR/logs";            cp -R "$LOG_DIR"   "$ARTIFACTS_DIR/logs" 2>/dev/null; }
@@ -1152,6 +1161,7 @@ patch_configs() {
     pin_plugin_tags
     set_plugin_registry
     sm_apply_telemetry_switch "$DRASI_CFG_CI"
+    st_apply_tracing "$DRASI_CFG_CI"
 
     log "Patching config.json: delete_on_start/stop=false, data_store_path=$DATA_CACHE"
     jq --arg cache "$DATA_CACHE" \
@@ -1304,6 +1314,7 @@ start_drasi_server() {
     # ./data/state.redb and the RocksDB index writes ./data/<id>/index, and
     # neither create_dir_all's the base dir.
     mkdir -p "$WORK_DIR/data"
+    st_start
     (
         cd "$WORK_DIR"
         [[ -n "$DRASI_RUST_LOG" ]] && export RUST_LOG="$DRASI_RUST_LOG"
@@ -1341,7 +1352,9 @@ start_server_metrics() {
         --config "bootstrap_size=$BOOTSTRAP_SIZE" \
         --config "queries=$SELECTED_QUERIES" \
         --config "outbox_capacity=${OUTBOX_CAPACITY:-}" \
-        --config "plugin_tag=$DRASI_PLUGIN_TAG"
+        --config "plugin_tag=$DRASI_PLUGIN_TAG" \
+        --config "tracing=$ST_TRACING" \
+        --config "trace_sample_ratio=$ST_RATIO"
 }
 
 # Restart drasi-server for crash-recovery: re-exec on the SAME config WITHOUT
@@ -2186,6 +2199,7 @@ if [[ "${1:-}" == "--prepare-server" ]]; then
     exit 0
 fi
 sm_init "$ARTIFACTS_DIR" "$LOG_DIR" "$DRASI_ADMIN_PORT" || exit 1
+st_init "$ARTIFACTS_DIR" "$LOG_DIR" || exit 1
 resolve_batching_preset
 resolve_query_tuning
 resolve_selected_queries

@@ -28,3 +28,8 @@ e2e-test-framework/examples/**/.ci_work/
 e2e-test-framework/examples/**/ci_artifacts/
 # Throughput investigation scratch harness.
 e2e-test-framework/examples/building_comfort/local/perf_sweep/
+# Nexmark run outputs (server_metrics samples can exceed GitHub's 100 MB limit).
+e2e-test-framework/examples/nexmark/v1/artifacts/
+# Local virtualenv for the Kusto publisher.
+e2e-test-framework/examples/kusto_publish/.venv/
+e2e-test-framework/examples/nexmark/v1/.work/

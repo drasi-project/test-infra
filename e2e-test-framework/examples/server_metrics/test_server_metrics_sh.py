@@ -175,6 +175,54 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("finished", done.stdout)
 
+    def test_tracing_on_inserts_block_and_receives(self):
+        done = self.bash(
+            'sm_init "$ART" "$LOGS" 8090\nst_init "$ART" "$LOGS"\n'
+            'sm_apply_telemetry_switch "$CFG"\nst_apply_tracing "$CFG"\n'
+            'st_start\nport="$(cat "$ART/server_traces/receiver.port")"\n'
+            'curl -sf -X POST --data-binary @/dev/null "http://127.0.0.1:$port/v1/traces"\n'
+            'st_stop\necho "tracing=$ST_TRACING ratio=$ST_RATIO"\n',
+            env="SERVER_TRACING=on; TRACE_SAMPLE_RATIO=0.1; TRACE_RECEIVER_PORT=0")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("tracing=true ratio=0.1", done.stdout)
+        text = self.cfg.read_text()
+        self.assertIn("telemetry:\n  tracing:\n    endpoint: http://127.0.0.1:0/v1/traces\n"
+                      "    protocol: http/protobuf\n    sampleRatio: 0.1\n  profile: basic", text)
+        self.assertTrue((self.artifacts / "server_traces" / "requests.jsonl.gz").exists())
+
+    def test_tracing_needs_telemetry(self):
+        for env in ("SERVER_TRACING=on; SERVER_TELEMETRY=off", "SERVER_TRACING=on"):
+            with self.subTest(env=env):
+                if "off" not in env:
+                    self.cfg.write_text(STRIPPED_YAML)
+                done = self.bash('sm_init "$ART" "$LOGS" 8090\nst_init "$ART" "$LOGS"\n'
+                                 'sm_apply_telemetry_switch "$CFG"\nst_apply_tracing "$CFG"\nst_start\nst_stop\n'
+                                 'echo "tracing=$ST_TRACING"\n', env=env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("tracing=false", done.stdout)
+                self.assertNotIn("tracing:", self.cfg.read_text())
+                self.assertFalse((self.artifacts / "server_traces").exists())
+
+    def test_tracing_off_by_default_leaves_config_alone(self):
+        done = self.bash('sm_init "$ART" "$LOGS" 8090\nst_init "$ART" "$LOGS"\n'
+                         'sm_apply_telemetry_switch "$CFG"\nst_apply_tracing "$CFG"\necho "tracing=$ST_TRACING"\n')
+        self.assertIn("tracing=false", done.stdout)
+        self.assertEqual(self.cfg.read_text(), SERVER_YAML)
+
+    def test_rejects_bad_tracing_settings(self):
+        for env in ("SERVER_TRACING=maybe", "TRACE_SAMPLE_RATIO=0", "TRACE_SAMPLE_RATIO=1.5",
+                    "TRACE_SAMPLE_RATIO=abc", "TRACE_RECEIVER_PORT=70000"):
+            with self.subTest(env=env):
+                done = self.bash('sm_init "$ART" "$LOGS" 8090\n'
+                                 'if st_init "$ART" "$LOGS"; then echo accepted; else echo rejected; fi\n', env=env)
+                self.assertEqual(done.stdout.strip().splitlines()[-1], "rejected", done.stdout)
+        # The boundaries are valid, so a missing st_init cannot pass as "rejected".
+        for env in ("", "SERVER_TRACING=on; TRACE_SAMPLE_RATIO=1; TRACE_RECEIVER_PORT=65535"):
+            with self.subTest(env=env):
+                done = self.bash('sm_init "$ART" "$LOGS" 8090\n'
+                                 'if st_init "$ART" "$LOGS"; then echo accepted; else echo rejected; fi\n', env=env)
+                self.assertEqual(done.stdout.strip().splitlines()[-1], "accepted", done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

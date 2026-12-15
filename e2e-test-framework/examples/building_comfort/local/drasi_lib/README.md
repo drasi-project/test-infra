@@ -33,7 +33,7 @@ no network hop, no separate process to start, and no plugin install step.
 - `data_store.test_repos[0].local_tests[0].drasi_lib_instances[0]`: the
   embedded drasi-lib instance. Its `config.definition` is the instance's graph
   definition: one `application` source (`facilities-db`), two
-  `drasi.query/indexed` queries with fixed `id`s (their `query_id` is part of
+  `drasi.continuous-model/query` queries with fixed `id`s (their `query_id` is part of
   each result record) and two `application` reactions. The dispatcher's
   `source_name` and the handlers' `reaction_name` name these application
   components. Query inputs have pipes of 10,000 and the other pipes 1,000

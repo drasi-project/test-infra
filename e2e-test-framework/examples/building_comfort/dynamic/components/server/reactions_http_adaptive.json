@@ -1,7 +1,7 @@
 [
   {
     "name": "building-comfort-out",
-    "kind": "drasi.network/http-reaction",
+    "kind": "drasi.reaction/http",
     "inputs": [
       "building-comfort"
     ],
@@ -49,7 +49,7 @@
   },
   {
     "name": "building-comfort-floor-agg-out",
-    "kind": "drasi.network/http-reaction",
+    "kind": "drasi.reaction/http",
     "inputs": [
       "building-comfort-floor-agg"
     ],

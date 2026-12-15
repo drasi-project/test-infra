@@ -1118,10 +1118,10 @@ drasi_lib_instances:
         version: 1
         instance: {allowExternalComponentIds: true}
         sources:
-          facilities-db: {kind: application}
+          facilities-db: {kind: drasi.source/application}
         continuousModels:
           all-rooms:
-            kind: drasi.query/indexed
+            kind: drasi.continuous-model/query
             id: 10000000-0000-4000-8000-000000000101
             bootstrap: none
             inputs: [facilities-db]
@@ -1129,13 +1129,13 @@ drasi_lib_instances:
               query: MATCH (r:Room) RETURN elementId(r) AS RoomId, r.temperature
         reactions:
           building-comfort-alerts:
-            kind: application
+            kind: drasi.reaction/application
             completion: accepted
             inputs: [all-rooms]
 ```
 
 The test host builds the instance from the definition at each start. Queries are
-Continuous Queries, continuous models of the query plugin's kind, `drasi.query/indexed`, which the host
+Continuous Queries, continuous models of the query plugin's kind, `drasi.continuous-model/query`, which the host
 registers in process. Query results leave the instance only through reactions.
 The host supplies the definition's `application` sources and reactions:
 `DrasiLibInstanceChannel` source dispatchers send changes to an application

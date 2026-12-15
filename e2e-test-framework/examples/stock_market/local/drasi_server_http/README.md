@@ -17,13 +17,19 @@ The test uses the `StockTradeDataGenerator` to generate simulated stock market t
 Your Drasi Server should have an HTTP source configured like this:
 
 ```yaml
-sources:
-  - id: "stock-trades-db"
-    source_type: "internal.http"
-    auto_start: true
-    properties:
-      port: 9000
-      host: "0.0.0.0"
+instances:
+  - definition:
+      version: 1
+      instance:
+        id: stock-market-http
+        allowExternalComponentIds: true
+      sources:
+        stock-trades-db:
+          kind: drasi.source/http
+          id: 20000000-0000-4000-8000-000000000002
+          config:
+            port: 9000
+            host: "0.0.0.0"
 ```
 
 ## Running the Test
@@ -57,7 +63,7 @@ python3 -m http.server 8081
 ### HTTP Dispatcher Settings
 
 The HTTP dispatcher is configured to:
-- Send events to `http://localhost:9000/sources/stock-trades-db/events`
+- Send events to `http://localhost:9000/sources/20000000-0000-4000-8000-000000000002/events`
 - Use individual event mode (not batched) for real-time processing
 - Timeout after 60 seconds
 

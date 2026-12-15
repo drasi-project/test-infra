@@ -3,8 +3,8 @@
 End-to-end test that drives an **external Drasi Server** over HTTP webhooks
 instead of gRPC.
 
-The Server configuration is one graph definition: a `drasi.network/http-source`,
-two `drasi.query/indexed` queries and two `drasi.network/http-reaction`
+The Server configuration is one graph definition: a `drasi.source/http`,
+two `drasi.continuous-model/query` queries and two `drasi.reaction/http`
 reactions. The source has a fixed `id`, because the test framework's `Http`
 dispatcher posts to `/sources/<source id>/events` (its `endpoint` in
 `config.json`). The generator supplies initial state as ordinary inserts, so the
@@ -38,7 +38,7 @@ test-service --HTTP source--> Drasi Server --HTTP reaction--> test-service
 
 - A Server built against the matching drasi-core checkout, and the plugin
   libraries `drasi-source-http`, `drasi-reaction-http` and the query plugin
-  `drasi-continuous-query`, built from that drasi-core (for example
+  `drasi-continuous-model-query`, built from that drasi-core (for example
   `make build-local-plugins` in drasi-server). Rebuilding the Server alone does
   not rebuild its plugins.
 - This repository buildable via `cargo build --release`.

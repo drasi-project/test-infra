@@ -50,7 +50,7 @@ test-service --gRPC source--+
 
 - `config.json` &mdash; E2E test framework config (two sources + one reaction).
 - `drasi_server_config.yaml` &mdash; Drasi Server config: one instance whose
-  graph definition has two sources, one `drasi.query/indexed` query and one
+  graph definition has two sources, one `drasi.continuous-model/query` query and one
   HTTP reaction. The HTTP source has a fixed `id`, because the framework's
   `Http` dispatcher posts to `/sources/<source id>/events` (its `endpoint` in
   `config.json`).
@@ -87,11 +87,11 @@ its query state from them.
   - a checkout of the [drasi-server](https://github.com/drasi-project/drasi-server)
     repo with a working Rust toolchain.
 
-  In either case the `source/http`, `source/grpc`, `reaction/http`, and
-  `reaction/log` plugins are fetched automatically
-  (`autoInstallPlugins: true`). The query is a Continuous Query (`drasi.query/indexed`),
+  In either case the `source-http`, `source-grpc`, `reaction-http`, and
+  `reaction-log` plugins are fetched automatically
+  (`autoInstallPlugins: true`). The query is a Continuous Query (`drasi.continuous-model/query`),
   so the Server's plugins directory must also hold the query
-  plugin (`drasi-continuous-query`), for example from
+  plugin (`drasi-continuous-model-query`), for example from
   `make build-local-plugins` in a drasi-server checkout beside drasi-core.
   Plugins must come from the drasi-core the Server was built with.
 - This repository buildable via `cargo build --release`.

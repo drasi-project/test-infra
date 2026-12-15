@@ -1,7 +1,7 @@
 [
   {
     "name": "building-comfort",
-    "kind": "drasi.query/indexed",
+    "kind": "drasi.continuous-model/query",
     "inputs": [
       "facilities-db"
     ],
@@ -11,7 +11,7 @@
   },
   {
     "name": "building-comfort-floor-agg",
-    "kind": "drasi.query/indexed",
+    "kind": "drasi.continuous-model/query",
     "inputs": [
       "facilities-db"
     ],

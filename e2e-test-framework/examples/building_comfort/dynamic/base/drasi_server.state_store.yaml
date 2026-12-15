@@ -3,7 +3,7 @@
 #
 # Same as drasi_server.empty.yaml, but the definition declares the durable store
 # `durable` (built-in RocksDB) and keeps the sources' and reactions' state in it
-# (`defaults.storage`), so it survives restarts.
+# (`defaults.stateStore`), so it survives restarts.
 # Queries keep their indexes in memory. Results (determinism SHAs) must not
 # change vs standard.
 
@@ -17,13 +17,13 @@ autoInstallPlugins: true
 # without a signed lockfile (mirrors the static ci configs).
 verifyPlugins: false
 plugins:
-  - ref: source/grpc
-  - ref: source/http
-  - ref: reaction/grpc
-  - ref: reaction/http
-  - ref: reaction/log
+  - ref: plugin/source-grpc
+  - ref: plugin/source-http
+  - ref: plugin/reaction-grpc
+  - ref: plugin/reaction-http
+  - ref: plugin/reaction-log
   # The Server's live view (probe_query_results) is an SSE reaction.
-  - ref: reaction/sse
+  - ref: plugin/reaction-sse
 
 # One instance whose definition declares no components: the driver applies them
 # through the REST API. The HTTP source has a fixed `id`, because the
@@ -35,13 +35,13 @@ instances:
         id: building-comfort-dynamic
         allowExternalComponentIds: true
       defaults:
-        storage:
+        stateStore:
           sources: durable
           reactions: durable
-      storage:
-        # The built-in RocksDB index provider, under ./data relative to the
+      stateStores:
+        # The built-in RocksDB state store, under ./data relative to the
         # server's working directory (the driver runs the server from WORK_DIR).
         durable:
-          kind: drasi.rocksdb/indexes
+          kind: drasi.state-store/rocksdb
           config:
             path: ./data/durable

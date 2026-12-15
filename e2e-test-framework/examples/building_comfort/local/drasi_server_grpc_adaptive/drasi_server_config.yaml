@@ -2,7 +2,7 @@
 #
 # One instance, described by its graph definition. The Server's plugins
 # directory must hold the gRPC source and gRPC reaction plugins and the query plugin
-# (drasi-continuous-query), built from the drasi-core the Server was built
+# (drasi-continuous-model-query), built from the drasi-core the Server was built
 # with.
 #
 # The source has a fixed `id`, because the test framework's Grpc dispatcher
@@ -28,7 +28,7 @@ instances:
         allowExternalComponentIds: true
       sources:
         facilities-db:
-          kind: drasi.network/grpc-source
+          kind: drasi.source/grpc
           id: 20000000-0000-4000-8000-000000000001
           config:
             host: 127.0.0.1
@@ -39,7 +39,7 @@ instances:
         # The generator supplies initial state as ordinary inserts, so the
         # queries start empty and follow changes.
         building-comfort:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           bootstrap: none
           inputs: [facilities-db]
           config:
@@ -50,7 +50,7 @@ instances:
                      r.humidity AS Humidity,
                      r.co2 AS Co2
         building-comfort-floor-agg:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           bootstrap: none
           inputs: [facilities-db]
           config:
@@ -68,7 +68,7 @@ instances:
                      RoomCount
       reactions:
         building-comfort-out:
-          kind: drasi.network/grpc-reaction
+          kind: drasi.reaction/grpc
           inputs: [building-comfort]
           config:
             endpoint: grpc://localhost:50052
@@ -79,7 +79,7 @@ instances:
             metadata:
               x-query-sequence: building-comfort
         building-comfort-floor-agg-out:
-          kind: drasi.network/grpc-reaction
+          kind: drasi.reaction/grpc
           inputs: [building-comfort-floor-agg]
           config:
             endpoint: grpc://localhost:50053

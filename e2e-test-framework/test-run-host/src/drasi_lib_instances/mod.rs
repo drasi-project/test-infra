@@ -26,7 +26,7 @@ use drasi_lib::{
     application::{
         ApplicationContext, ApplicationReaction, ApplicationSource, ApplicationSourceHandle,
     },
-    definition::{GraphDefinition, RoleSection, APPLICATION_KIND},
+    definition::{is_application_kind, GraphDefinition, RoleSection},
     graph::{ConstructedComponent, InputEnvelope},
     ComponentLogRuntime, DrasiLib, LogPolicy,
 };
@@ -311,7 +311,7 @@ impl TestRunDrasiLibInstance {
         let mut builder = DrasiLib::builder().with_id(self.id.to_string());
         for section in RoleSection::ALL {
             for (name, entry) in definition.section(section) {
-                if entry.kind != APPLICATION_KIND {
+                if !is_application_kind(&entry.kind) {
                     continue;
                 }
                 builder = match section {
@@ -347,11 +347,11 @@ impl TestRunDrasiLibInstance {
         }
         let mut plugins = PluginRegistry::new();
         plugins.register_plugin(PluginLibrary::from_definition(
-            drasi_continuous_query::plugin()?,
+            drasi_continuous_model_query::plugin()?,
         )?)?;
         let resources = HostManagementResources::new(
             &plugins,
-            drasi_continuous_query::default_middleware_registry(),
+            drasi_continuous_model_query::default_middleware_registry(),
         )?;
         Ok(builder
             .with_component_factories(plugins.factory_registry()?)

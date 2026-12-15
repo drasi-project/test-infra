@@ -9,7 +9,7 @@
 # The source has a fixed `id`, because the test framework's Http dispatchers
 # post to /sources/<source id>/events (run_sweep.sh sets their `endpoint` or
 # `source_id` to it). The plugins directory must hold the query plugin
-# (drasi-continuous-query) beside the HTTP source and reaction plugins.
+# (drasi-continuous-model-query) beside the HTTP source and reaction plugins.
 
 apiVersion: drasi.io/v1
 host: "0.0.0.0"
@@ -20,9 +20,9 @@ persistConfig: false
 autoInstallPlugins: true
 verifyPlugins: false
 plugins:
-  - ref: source/http
-  - ref: reaction/http
-  - ref: reaction/log
+  - ref: source-http
+  - ref: reaction-http
+  - ref: reaction-log
 
 instances:
   - definition:
@@ -32,7 +32,7 @@ instances:
         allowExternalComponentIds: true
       sources:
         facilities-db:
-          kind: drasi.network/http-source
+          kind: drasi.source/http
           id: 20000000-0000-4000-8000-000000000001
           config:
             host: 127.0.0.1
@@ -40,7 +40,7 @@ instances:
             timeoutMs: 60000
       continuousModels:
         building-comfort:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [facilities-db]
           config:
             query: |
@@ -51,7 +51,7 @@ instances:
                      r.co2 AS Co2
       reactions:
         building-comfort-out:
-          kind: drasi.network/http-reaction
+          kind: drasi.reaction/http
           inputs: [building-comfort]
           config:
             baseUrl: http://localhost:9001

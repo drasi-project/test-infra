@@ -1,7 +1,7 @@
 [
   {
     "name": "building-comfort-out",
-    "kind": "drasi.network/grpc-reaction",
+    "kind": "drasi.reaction/grpc",
     "inputs": [
       "building-comfort"
     ],
@@ -18,7 +18,7 @@
   },
   {
     "name": "building-comfort-floor-agg-out",
-    "kind": "drasi.network/grpc-reaction",
+    "kind": "drasi.reaction/grpc",
     "inputs": [
       "building-comfort-floor-agg"
     ],

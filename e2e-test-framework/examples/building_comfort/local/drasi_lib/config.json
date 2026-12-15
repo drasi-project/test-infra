@@ -170,12 +170,12 @@
                     },
                     "sources": {
                       "facilities-db": {
-                        "kind": "application"
+                        "kind": "drasi.source/application"
                       }
                     },
                     "continuousModels": {
                       "all-rooms": {
-                        "kind": "drasi.query/indexed",
+                        "kind": "drasi.continuous-model/query",
                         "id": "10000000-0000-4000-8000-000000000101",
                         "bootstrap": "none",
                         "inputs": [
@@ -191,7 +191,7 @@
                         }
                       },
                       "floor-agg": {
-                        "kind": "drasi.query/indexed",
+                        "kind": "drasi.continuous-model/query",
                         "id": "10000000-0000-4000-8000-000000000102",
                         "bootstrap": "none",
                         "inputs": [
@@ -209,14 +209,14 @@
                     },
                     "reactions": {
                       "building-comfort-alerts": {
-                        "kind": "application",
+                        "kind": "drasi.reaction/application",
                         "completion": "accepted",
                         "inputs": [
                           "all-rooms"
                         ]
                       },
                       "building-comfort-floor-agg-alerts": {
-                        "kind": "application",
+                        "kind": "drasi.reaction/application",
                         "completion": "accepted",
                         "inputs": [
                           "floor-agg"

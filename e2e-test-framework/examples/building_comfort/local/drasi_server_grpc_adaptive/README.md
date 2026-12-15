@@ -30,7 +30,7 @@ test-service  --adaptive gRPC--> Drasi Server  --gRPC reaction--> test-service
 
 - A Server built against the matching drasi-core checkout, and the plugin
   libraries `drasi-source-grpc`, `drasi-reaction-grpc` and the query plugin
-  `drasi-continuous-query`, built from that drasi-core (for example
+  `drasi-continuous-model-query`, built from that drasi-core (for example
   `make build-local-plugins` in drasi-server). Rebuilding the Server alone does
   not rebuild its plugins.
 - This repository buildable via `cargo build --release`.

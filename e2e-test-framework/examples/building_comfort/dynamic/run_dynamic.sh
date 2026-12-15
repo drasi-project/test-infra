@@ -151,7 +151,7 @@ DRASI_CORE_REF="${DRASI_CORE_REF:-}"
 # OCI tag to pin every plugin ref in the base server config to (e.g. the nightly
 # plugin tag). Empty leaves refs untagged so the server resolves latest-compatible.
 DRASI_PLUGIN_TAG="${DRASI_PLUGIN_TAG:-}"
-# OCI registry the server resolves short plugin refs (source/http, ...) against.
+# OCI registry the server resolves short plugin refs (source-http, ...) against.
 # Empty leaves the base config's `pluginRegistry` untouched so the server uses its
 # built-in default (ghcr.io/drasi-project). Set e.g. ghcr.io/<owner> to pull the
 # plugins from a fork's package registry instead.
@@ -422,12 +422,11 @@ download_drasi_server() {
 # requirements are relaxed only in the disposable clone before [patch.crates-io]
 # is injected. Without this, Cargo silently ignores a git patch whose current
 # version falls outside the server's published requirement (for example,
-# drasi-index-rocksdb 0.6.0 on core main vs. server's crates.io requirement
+# drasi-state-store-rocksdb 0.6.0 on core main vs. server's crates.io requirement
 # 0.5.8), producing a mixed nightly/release binary.
 CORE_DIRECT_CRATES=(
-    drasi-core drasi-lib drasi-host-sdk drasi-plugin-sdk
-    drasi-index-rocksdb drasi-state-store-redb drasi-wal-redb
-    drasi-reaction-application drasi-bootstrap-application drasi-bootstrap-noop
+    drasi-core drasi-lib drasi-host-sdk drasi-plugin-sdk drasi-contracts
+    drasi-state-store-rocksdb drasi-config-store-redb drasi-instance-host
 )
 
 # Every drasi-core-repo crate currently present in drasi-server's dependency
@@ -442,6 +441,35 @@ CORE_PATCH_CRATES=(
 
 relax_server_core_requirements() {
     local cargo_toml="$SRC_BUILD_DIR/Cargo.toml"
+    local discovered crate
+    discovered="$(python3 - "$cargo_toml" <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+manifest = tomllib.loads(Path(sys.argv[1]).read_text())
+packages = set()
+
+def collect(table):
+    for section, entries in table.items():
+        if section in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for name, dependency in entries.items():
+                if isinstance(dependency, dict) and "drasi-core/" in dependency.get("path", ""):
+                    packages.add(dependency.get("package", name))
+        elif isinstance(entries, dict):
+            collect(entries)
+
+collect(manifest)
+print("\n".join(sorted(packages)))
+PY
+)"
+    while IFS= read -r crate; do
+        [[ -n "$crate" ]] || continue
+        if [[ " ${CORE_DIRECT_CRATES[*]} " != *" $crate "* ]]; then
+            CORE_DIRECT_CRATES+=("$crate")
+            CORE_PATCH_CRATES+=("$crate")
+        fi
+    done <<< "$discovered"
     local direct_crates
     direct_crates="$(IFS=,; echo "${CORE_DIRECT_CRATES[*]}")"
     python3 - "$cargo_toml" "$direct_crates" <<'PY'
@@ -464,8 +492,12 @@ for line in path.read_text().splitlines(keepends=True):
             rhs = re.sub(r'"[^"]+"', '"*"', rhs, count=1)
         elif re.search(r'\bversion\s*=\s*"[^"]+"', rhs):
             rhs = re.sub(r'\bversion\s*=\s*"[^"]+"', 'version = "*"', rhs, count=1)
+        elif rhs.lstrip().startswith("{") and re.search(r'\bpath\s*=', rhs):
+            rhs = re.sub(r'^\{\s*', '{ version = "*", ', rhs, count=1)
         else:
             raise SystemExit(f"cannot relax {name}: unsupported dependency form: {content}")
+        rhs = re.sub(r'\bpath\s*=\s*"[^"]+"\s*,?\s*', "", rhs)
+        rhs = re.sub(r",\s*}", " }", rhs)
         line = f"{match.group(1)}{name}{match.group(3)}{rhs}{ending}"
         seen.add(name)
     lines.append(line)
@@ -1056,7 +1088,7 @@ pin_plugin_tags() {
 
 # Point the server's plugin resolver at $DRASI_PLUGIN_REGISTRY by setting the
 # top-level `pluginRegistry` field in the CI config. Short plugin refs
-# (source/http, reaction/log, ...) are then resolved against this registry
+# (plugin/source-http, plugin/reaction-log, ...) resolve against this registry
 # instead of the built-in default (ghcr.io/drasi-project). Replaces an existing
 # `pluginRegistry:` line if present, otherwise inserts one after `verifyPlugins:`
 # (falling back to `autoInstallPlugins:`). No-op when DRASI_PLUGIN_REGISTRY is
@@ -1194,7 +1226,7 @@ patch_configs() {
     fi
 }
 
-# Pre-create the directory of the durable store (`storage.durable` in the
+# Pre-create the directory of the durable store (`stateStores.durable` in the
 # persistence profiles' definitions, ./data/durable relative to the server's
 # working directory). No-op unless a persistence profile is active.
 prepare_rocksdb_index_dirs() {
@@ -1440,7 +1472,7 @@ check_plugins() {
 
     # The needed kinds this run applies.
     local src_kind; src_kind="$(jq -r '.kind' "$src_file")"
-    local qry_kind="drasi.query/indexed"
+    local qry_kind="drasi.continuous-model/query"
     local -a rxn_kinds=()
     while IFS= read -r kind; do
         [[ -n "$kind" ]] && rxn_kinds+=("$kind")
@@ -1488,7 +1520,7 @@ check_plugins() {
     done
 
     log "ERROR: required plugins not available after ${timeout}s."
-    log "       Needed: source '$src_kind', query '$qry_kind' (drasi-continuous-query), reactions [${rxn_kinds[*]}]."
+    log "       Needed: source '$src_kind', query '$qry_kind' (drasi-continuous-model-query), reactions [${rxn_kinds[*]}]."
     log "       API reported: sources=[${have_sources}] reactions=[${have_reactions}];"
     log "       server log had no matching '[cdylib] <type>: <kind>' load lines either."
 
@@ -1566,7 +1598,7 @@ apply_server_components() {
     # events this scenario emits (~100k), so it never applies backpressure.
     if [[ "$SERVER_PERSIST_INDEX" == "true" ]]; then
         src_body="$(printf '%s' "$src_body" | jq --argjson me "$WAL_MAX_EVENTS" \
-            '.admission = {storage: "durable", capacity: $me}')"
+            '.admission = {stateStore: "durable", capacity: $me}')"
         log "Enabled the source's durable journal for persistent indexes (capacity=$WAL_MAX_EVENTS)"
     fi
     drasi_apply "/sources" "$src_body"

@@ -11,7 +11,7 @@
 # here. To exercise a different transport (e.g. HTTP), the driver posts
 # different component JSON; the plugins directory must hold every plugin any
 # applied component can reference, including the query plugin
-# (drasi-continuous-query), built from the drasi-core the Server was built with.
+# (drasi-continuous-model-query), built from the drasi-core the Server was built with.
 #
 # Run from this folder:
 #   <path/to>/bin/drasi-server --config base/drasi_server.empty.yaml
@@ -26,13 +26,13 @@ autoInstallPlugins: true
 # without a signed lockfile (mirrors the static ci configs).
 verifyPlugins: false
 plugins:
-  - ref: source/grpc
-  - ref: source/http
-  - ref: reaction/grpc
-  - ref: reaction/http
-  - ref: reaction/log
+  - ref: plugin/source-grpc
+  - ref: plugin/source-http
+  - ref: plugin/reaction-grpc
+  - ref: plugin/reaction-http
+  - ref: plugin/reaction-log
   # The Server's live view (probe_query_results) is an SSE reaction.
-  - ref: reaction/sse
+  - ref: plugin/reaction-sse
 
 # One instance whose definition declares no components: the driver applies them
 # through the REST API. The HTTP source has a fixed `id`, because the

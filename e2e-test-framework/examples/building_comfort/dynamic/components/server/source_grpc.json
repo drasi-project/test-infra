@@ -1,6 +1,6 @@
 {
   "name": "facilities-db",
-  "kind": "drasi.network/grpc-source",
+  "kind": "drasi.source/grpc",
   "id": "20000000-0000-4000-8000-000000000001",
   "config": {
     "host": "127.0.0.1",

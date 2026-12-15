@@ -70,7 +70,7 @@ jobs:
             --features drasi-source-grpc/dynamic-plugin,drasi-reaction-grpc/dynamic-plugin
           # The query plugin evaluates the queries; the SSE reaction is the
           # Server's live view, which reads the final snapshots.
-          for plugin in drasi-continuous-query drasi-reaction-sse; do
+          for plugin in drasi-continuous-model-query drasi-reaction-sse; do
             cargo build --manifest-path drasi-core/Cargo.toml --lib -p "$plugin" \
               --features "$plugin/dynamic-plugin"
           done

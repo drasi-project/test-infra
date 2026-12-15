@@ -3,7 +3,7 @@
 #
 # Same as drasi_server.empty.yaml, but the definition declares the durable store
 # `durable` (built-in RocksDB) and keeps every query's indexes in it
-# (`defaults.storage.continuousModels`). The driver also gives each source a durable
+# (`defaults.stateStore.continuousModels`). The driver also gives each source a durable
 # journal in it (`admission`) at apply time, so the queries' input can be
 # replayed after a restart (see run_dynamic.sh). Sources/queries/reactions are
 # still applied dynamically via the REST API.
@@ -18,13 +18,13 @@ autoInstallPlugins: true
 # without a signed lockfile (mirrors the static ci configs).
 verifyPlugins: false
 plugins:
-  - ref: source/grpc
-  - ref: source/http
-  - ref: reaction/grpc
-  - ref: reaction/http
-  - ref: reaction/log
+  - ref: plugin/source-grpc
+  - ref: plugin/source-http
+  - ref: plugin/reaction-grpc
+  - ref: plugin/reaction-http
+  - ref: plugin/reaction-log
   # The Server's live view (probe_query_results) is an SSE reaction.
-  - ref: reaction/sse
+  - ref: plugin/reaction-sse
 
 # One instance whose definition declares no components: the driver applies them
 # through the REST API. The HTTP source has a fixed `id`, because the
@@ -47,12 +47,12 @@ instances:
         id: building-comfort-dynamic
         allowExternalComponentIds: true
       defaults:
-        storage:
+        stateStore:
           continuousModels: durable
-      storage:
-        # The built-in RocksDB index provider, under ./data relative to the
+      stateStores:
+        # The built-in RocksDB state store, under ./data relative to the
         # server's working directory (the driver runs the server from WORK_DIR).
         durable:
-          kind: drasi.rocksdb/indexes
+          kind: drasi.state-store/rocksdb
           config:
             path: ./data/durable

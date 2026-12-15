@@ -3,8 +3,8 @@
 End-to-end test that drives an **external Drasi Server** with a synthetic
 building-hierarchy data stream over gRPC.
 
-The Server configuration is one graph definition: a `drasi.network/grpc-source`,
-two `drasi.query/indexed` queries and two `drasi.network/grpc-reaction`
+The Server configuration is one graph definition: a `drasi.source/grpc`,
+two `drasi.continuous-model/query` queries and two `drasi.reaction/grpc`
 reactions. The generator supplies initial inserts, so the queries declare
 `bootstrap: none`.
 
@@ -31,7 +31,7 @@ test-service  --gRPC source-->  Drasi Server  --gRPC reaction-->  test-service
 
 - A Server built against the matching drasi-core checkout, and the plugin
   libraries `drasi-source-grpc`, `drasi-reaction-grpc` and the query plugin
-  `drasi-continuous-query`, built from that drasi-core (for example
+  `drasi-continuous-model-query`, built from that drasi-core (for example
   `make build-local-plugins` in drasi-server). Rebuilding the Server alone does
   not rebuild its plugins.
 - This repository's E2E test service buildable via `cargo build --release`.

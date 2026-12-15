@@ -61,7 +61,7 @@ pub(crate) fn query_definition(queries: &[(&str, &str)]) -> Value {
             (
                 name.to_string(),
                 json!({
-                    "kind": "drasi.query/indexed",
+                    "kind": "drasi.continuous-model/query",
                     "bootstrap": "none",
                     "inputs": ["input"],
                     "config": {"query": query},
@@ -72,10 +72,10 @@ pub(crate) fn query_definition(queries: &[(&str, &str)]) -> Value {
     let names = queries.iter().map(|(name, _)| *name).collect::<Vec<_>>();
     json!({
         "version": 1,
-        "sources": {"input": {"kind": "application"}},
+        "sources": {"input": {"kind": "drasi.source/application"}},
         "continuousModels": models,
         "reactions": {
-            "observer": {"kind": "application", "completion": "accepted", "inputs": names}
+            "observer": {"kind": "drasi.reaction/application", "completion": "accepted", "inputs": names}
         },
     })
 }
@@ -450,8 +450,8 @@ async fn multi_query_results() -> Result<()> {
 async fn failed_start_reports_the_definition_error() -> Result<()> {
     let (instance, _directory) = native_instance(json!({
         "version": 1,
-        "sources": {"input": {"kind": "application"}},
-        "continuousModels": {"relay": {"kind": "application", "inputs": ["input"]}},
+        "sources": {"input": {"kind": "drasi.source/application"}},
+        "continuousModels": {"relay": {"kind": "drasi.continuous-model/application", "inputs": ["input"]}},
     }))?;
     let error = instance
         .start()

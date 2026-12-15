@@ -179,7 +179,7 @@ The framework deploys as a Drasi SourceProvider:
 - Dispatcher/handler kinds: `DrasiServerChannel` → `DrasiLibInstanceChannel`, `DrasiServerCallback` → `DrasiLibInstanceCallback`.
 - Removed `DrasiServerApi` source dispatcher; embedded drasi-lib instances do not expose an HTTP endpoint.
 
-In this development workspace, the embedded instance uses `drasi-lib`, `drasi-core`, the Host SDK and the query plugin (`drasi-continuous-query`, registered in process) from the sibling `drasi-core` checkout through direct path dependencies in `test-run-host/Cargo.toml`. The removed `test_run_overrides.execution_mode` selector is rejected, including `componentGraph`, `computationGraph`, and null values; omit the field. Runtime overrides support `log_level` only (the instance's component log filter). Inspect `/api/test_runs/<run-id>/drasi_lib_instances/<instance-id>/runtime` for the informational `execution_mode: "computationGraph"` identifier and live `running` status.
+In this development workspace, the embedded instance uses `drasi-lib`, `drasi-core`, the Host SDK and the query plugin (`drasi-continuous-model-query`, registered in process) from the sibling `drasi-core` checkout through direct path dependencies in `test-run-host/Cargo.toml`. The removed `test_run_overrides.execution_mode` selector is rejected, including `componentGraph`, `computationGraph`, and null values; omit the field. Runtime overrides support `log_level` only (the instance's component log filter). Inspect `/api/test_runs/<run-id>/drasi_lib_instances/<instance-id>/runtime` for the informational `execution_mode: "computationGraph"` identifier and live `running` status.
 
 Each instance is configured by one DrasiLib graph definition (`config.definition`). Schema shape:
 
@@ -193,17 +193,17 @@ Each instance is configured by one DrasiLib graph definition (`config.definition
       "log_level": "info",
       "definition": {
         "version": 1,
-        "sources": {"source1": {"kind": "application"}},
+        "sources": {"source1": {"kind": "drasi.source/application"}},
         "continuousModels": {
           "query1": {
-            "kind": "drasi.query/indexed",
+            "kind": "drasi.continuous-model/query",
             "bootstrap": "none",
             "inputs": ["source1"],
             "config": {"query": "MATCH (n) RETURN n"}
           }
         },
         "reactions": {
-          "reaction1": {"kind": "application", "completion": "accepted", "inputs": ["query1"]}
+          "reaction1": {"kind": "drasi.reaction/application", "completion": "accepted", "inputs": ["query1"]}
         }
       }
     }
@@ -238,7 +238,7 @@ event timestamps, and surface/latch worker failures instead of silently skipping
 
 ## External Drasi Server Testing
 
-External Drasi Server scenarios use gRPC/HTTP dispatchers and handlers (`GrpcSourceChangeDispatcher`, `GrpcReactionHandler`, HTTP dispatchers/handlers) and the `drasi.v1.SourceService` / `drasi.v1.ChangeService` protocol. Each Server instance is one graph definition (`instances[].definition`); its components are applied through `/api/v1/instances/<id>/{sources,queries,reactions}` with `{name, kind, inputs, config}` bodies, and a query's current rows are read through the Server's live view (`/api/v1/instances/<id>/live/<query>/snapshot`). Do not rename these external Drasi Server concepts when changing embedded drasi-lib instance hosting.
+External Drasi Server scenarios use gRPC/HTTP dispatchers and handlers (`GrpcSourceChangeDispatcher`, `GrpcReactionHandler`, HTTP dispatchers/handlers) and the `drasi.v1.SourceService` / `drasi.v1.ChangeService` protocol. Each Server instance is one graph definition (`instances[].definition`); its components are applied through `/api/v1/instances/<id>/{sources,continuous-models,reactions}` with `{name, kind, inputs, config}` bodies, and a query's current rows are read through the Server's live view (`/api/v1/instances/<id>/live/<query>/snapshot`). Queries have role `continuousModel` and report `continuousQuery: true`; they do not have a separate component role or management route.
 
 ## Logging Configuration (2025-07-31)
 

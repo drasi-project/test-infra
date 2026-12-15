@@ -89,11 +89,11 @@ data_store:
                 definition:
                   version: 1
                   sources:
-                    test-db: {kind: application}
+                    test-db: {kind: drasi.source/application}
                   continuousModels:
                     # Continuous Queries are continuous models of the query plugin's kind
                     active-items:
-                      kind: drasi.query/indexed
+                      kind: drasi.continuous-model/query
                       # Application sources supply no starting state
                       bootstrap: none
                       inputs: [test-db]
@@ -105,7 +105,7 @@ data_store:
                   reactions:
                     # Query results leave the instance only through reactions
                     alert-handler:
-                      kind: application
+                      kind: drasi.reaction/application
                       completion: accepted
                       inputs: [active-items]
 

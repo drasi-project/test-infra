@@ -158,12 +158,12 @@
                     },
                     "sources": {
                       "stock-trades-db": {
-                        "kind": "application"
+                        "kind": "drasi.source/application"
                       }
                     },
                     "continuousModels": {
                       "all-stocks": {
-                        "kind": "drasi.query/indexed",
+                        "kind": "drasi.continuous-model/query",
                         "id": "20000000-0000-4000-8000-000000000101",
                         "bootstrap": "none",
                         "inputs": [
@@ -179,7 +179,7 @@
                         }
                       },
                       "high-volume-trades": {
-                        "kind": "drasi.query/indexed",
+                        "kind": "drasi.continuous-model/query",
                         "id": "20000000-0000-4000-8000-000000000102",
                         "bootstrap": "none",
                         "inputs": [
@@ -195,7 +195,7 @@
                         }
                       },
                       "price-movements": {
-                        "kind": "drasi.query/indexed",
+                        "kind": "drasi.continuous-model/query",
                         "id": "20000000-0000-4000-8000-000000000103",
                         "bootstrap": "none",
                         "inputs": [
@@ -213,7 +213,7 @@
                     },
                     "reactions": {
                       "stock-market-alerts": {
-                        "kind": "application",
+                        "kind": "drasi.reaction/application",
                         "completion": "accepted",
                         "inputs": [
                           "all-stocks",

@@ -244,8 +244,8 @@ def configuration(workload, output, network, collector, run_suffix):
         "instances": [{"definition": {
             "version": 1,
             "instance": {"id": INSTANCE, "allowExternalComponentIds": True},
-            "defaults": {"storage": "durable"},
-            "storage": {"durable": {"kind": "drasi.rocksdb/indexes", "config": {"path": "./data/durable"}}},
+            "defaults": {"stateStore": "durable"},
+            "stateStores": {"durable": {"kind": "drasi.state-store/rocksdb", "config": {"path": "./data/durable"}}},
         }}],
     }
     test = json.loads((DYNAMIC / "config.json").read_text())
@@ -268,7 +268,7 @@ def configuration(workload, output, network, collector, run_suffix):
     run_id = f"{run['test_repo_id']}.{run['test_id']}.{run_suffix}"
     source = json.loads((DYNAMIC / "components/server/source_grpc.json").read_text())
     source["config"].update({"host": "127.0.0.1", "port": source_port})
-    source["admission"] = {"storage": "durable", "capacity": 500000}
+    source["admission"] = {"stateStore": "durable", "capacity": 500000}
     queries = json.loads((DYNAMIC / "components/server/queries.json").read_text())
     # The queries read the source's durable journal (capacity 500000), whose
     # pipes take no capacity of their own.
@@ -323,7 +323,7 @@ def qualify(args):
         # The query plugin evaluates the queries; the SSE reaction is the
         # Server's live view, which reads the final snapshots.
         for library in ("libdrasi_source_grpc", "libdrasi_reaction_grpc",
-                        "libdrasi_continuous_query", "libdrasi_reaction_sse"):
+                        "libdrasi_continuous_model_query", "libdrasi_reaction_sse"):
             matches = [path for path in args.plugins_dir.glob(library + ".*") if path.suffix in (".so", ".dylib")]
             if len(matches) != 1:
                 raise ValueError(f"Require one rebuilt {library} shared library")

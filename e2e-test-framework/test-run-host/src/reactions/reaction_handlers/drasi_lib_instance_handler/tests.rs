@@ -185,8 +185,8 @@ async fn native_handler_projection(batch: bool, include_profiling: bool) -> Resu
         "MATCH (n:Item) RETURN n.value AS value",
     )]);
     definition["reactions"] = serde_json::json!({
-        "sink": {"kind": "application", "completion": "accepted", "inputs": ["names"]},
-        "expected": {"kind": "application", "completion": "accepted", "inputs": ["names"]},
+        "sink": {"kind": "drasi.reaction/application", "completion": "accepted", "inputs": ["names"]},
+        "expected": {"kind": "drasi.reaction/application", "completion": "accepted", "inputs": ["names"]},
     });
     let definition = TestRunDrasiLibInstanceDefinition::new(
         serde_json::from_value(serde_json::json!({

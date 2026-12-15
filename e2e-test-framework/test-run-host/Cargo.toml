@@ -15,10 +15,10 @@ drasi-lib = { path = "../../../drasi-core/lib" }
 drasi-core = { path = "../../../drasi-core/core" }
 drasi-core-types = { path = "../../../drasi-core/core-types", features = ["openapi"] }
 
-# The query plugin (`drasi.query/indexed`), registered in process through the Host SDK.
+# The query plugin (`drasi.continuous-model/query`), registered in process through the Host SDK.
 # All middleware, using system libjq instead of bundled-jq.
 drasi-host-sdk = { path = "../../../drasi-core/components/host-sdk" }
-drasi-continuous-query = { path = "../../../drasi-core/components/continuous-models/query", features = ["middleware-jq"] }
+drasi-continuous-model-query = { path = "../../../drasi-core/components/continuous-models/query", features = ["middleware-jq"] }
 
 drasi-comms-abstractions = { path = "../infrastructure/comms-abstractions" }
 drasi-comms-dapr = { path = "../infrastructure/comms-dapr" }

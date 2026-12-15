@@ -85,8 +85,8 @@ signal, not a config nuisance.
 | --- | --- | --- | --- | --- | --- |
 | Source adaptive batching | `BATCHING_SPEED` | `batching_speed` | low / medium / high (**medium**) | adaptive source `config.adaptive.maxBatchSize`/`maxWaitMs` / gRPC adaptive dispatcher `batch_size`+`batch_timeout_ms` | adaptive variants only |
 | Query capacity | `QUERY_TUNING` | `query_tuning` | low / medium / high (**medium**) | the capacity of every query's input pipes (its input queue, formerly `priorityQueueCapacity`) and of its reactions' input pipes (its output queue, formerly `dispatchBufferCapacity`), `inputs[].pipe.capacity`. With `persist_index` the queries read the source's durable journal, whose capacity is `WAL_MAX_EVENTS`. | all dynamic |
-| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | queries' indexes in the durable store (`defaults.storage.continuousModels`) + the source's durable journal (`admission`) + a configuration store under `./data` (`configurationStore`), which keeps the components' IDs across a restart | all dynamic |
-| State store | `STATE_STORE` | `state_store` | true / false (**false**) | sources' and reactions' state in the durable store (`defaults.storage`) | all dynamic |
+| Persistent index | `PERSIST_INDEX` | `persist_index` | true / false (**false**) | queries' indexes in the durable store (`defaults.stateStore.continuousModels`) + the source's durable journal (`admission`) + a configuration store under `./data` (`configurationStore`), which keeps the components' IDs across a restart | all dynamic |
+| State store | `STATE_STORE` | `state_store` | true / false (**false**) | sources' and reactions' state in the durable store (`defaults.stateStore`) | all dynamic |
 
 `medium` (batching/query) and `false` (index/state store) equal the committed
 defaults, so those settings are explicit no-ops; only the other values change
@@ -109,8 +109,8 @@ base yaml under `base/`:
 | `persist_index` | `state_store` | Base yaml | Effect |
 | --- | --- | --- | --- |
 | false | false | `drasi_server.empty.yaml` | Every component's state in memory (baseline). |
-| true | false | `drasi_server.persist_index.yaml` | The queries' indexes are kept in the durable store `durable` (built-in RocksDB, `defaults.storage.continuousModels`). The driver also gives the source a **durable journal** in that store (`admission`, capacity `WAL_MAX_EVENTS`, default 500000), so the queries' input can be replayed after a restart. |
-| false | true | `drasi_server.state_store.yaml` | The sources' and reactions' state is kept in the durable store (`defaults.storage`). |
+| true | false | `drasi_server.persist_index.yaml` | The queries' indexes are kept in the durable store `durable` (built-in RocksDB, `defaults.stateStore.continuousModels`). The driver also gives the source a **durable journal** in that store (`admission`, capacity `WAL_MAX_EVENTS`, default 500000), so the queries' input can be replayed after a restart. |
+| false | true | `drasi_server.state_store.yaml` | The sources' and reactions' state is kept in the durable store (`defaults.stateStore`). |
 | true | true | `drasi_server.persist_index_state_store.yaml` | Both of the above. |
 
 The durable store is written under `./data/durable` relative to the server's
@@ -249,7 +249,9 @@ DRASI_REPO=drasi-project/drasi-server DRASI_SERVER_REF=main ./run_dynamic.sh
 When `DRASI_CORE_REF` is also set to a branch, the driver injects a temporary
 `[patch.crates-io]` into its disposable drasi-server clone. This redirects all
 drasi-core repository crates used by the server to `DRASI_CORE_REPO` at that
-branch. It relaxes only the clone's direct core-family version constraints,
+branch. It discovers sibling `drasi-core` path dependencies (including test
+plugins), replaces those paths with patched version requirements, and relaxes
+only the clone's direct core-family version constraints,
 updates only those Cargo.lock entries, and verifies with `cargo metadata` that
 no patched package silently remained on crates.io. The repository's real
 `Cargo.toml` is not changed:
@@ -263,7 +265,9 @@ DRASI_CORE_REPO=drasi-project/drasi-core DRASI_CORE_REF=main \
 Set `DRASI_PLUGIN_TAG` to pin every untagged plugin reference in the generated
 server config. The server resolver appends the current platform suffix, so
 `DRASI_PLUGIN_TAG=drasi-nightly-test` resolves, for example, to
-`source/grpc:drasi-nightly-test-linux-amd64`.
+`plugin/source-grpc:drasi-nightly-test-linux-amd64`.
+The `plugin/` namespace is part of the OCI repository path, not the plugin's
+metadata name.
 
 ### Selecting a variant locally
 

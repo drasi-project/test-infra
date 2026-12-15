@@ -29,11 +29,16 @@ on:
   workflow_dispatch:
     inputs:
       kusto_test:
-        description: "TEMPORARY: private Kusto smoke test on drasi-kusto-results (http_standard; only core and server refs apply)"
+        description: "TEMPORARY: private Kusto smoke test on drasi-kusto-results (http_standard; only core, server and recovery infra refs apply)"
         type: boolean
         default: false
       drasi_core_ref:
         description: "Required for Kusto smoke test only: trusted drasi-project/drasi-core branch, tag or SHA for test-service."
+        type: string
+        required: false
+        default: ""
+      recovery_infra_ref:
+        description: "Kusto smoke test: trusted test-infra branch, tag or SHA for the recovery driver and test-service. Requires drasi_server_ref. Empty = current checkout."
         type: string
         required: false
         default: ""
@@ -146,7 +151,7 @@ permissions:
   contents: read
 
 jobs:
-  # TEMPORARY: remove this job, its two inputs and select-variants guard after verification.
+  # TEMPORARY: remove this job, its three inputs and select-variants guard after verification.
   kusto-test:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.kusto_test &&
@@ -164,22 +169,37 @@ jobs:
       VARIANT: http_standard
       VM_SIZE: github_ubuntu_latest
       PUBLISHER: e2e-test-framework/examples/kusto_publish
+      BENCHMARK_ROOT: ${{ inputs.recovery_infra_ref != '' && 'recovery-infra' || 'test-infra' }}
     steps:
       - uses: actions/checkout@v5
         with:
           path: test-infra
           persist-credentials: false
-      - name: Require a core revision
+      - name: Validate benchmark revisions
         env:
           CORE_REF: ${{ inputs.drasi_core_ref }}
+          SERVER_REF: ${{ inputs.drasi_server_ref }}
         run: |
           [[ -n "$CORE_REF" ]] || { echo "::error::Set drasi_core_ref for the Kusto smoke test"; exit 1; }
+          if [[ "$BENCHMARK_ROOT" == recovery-infra && -z "$SERVER_REF" ]]; then
+            echo "::error::Set drasi_server_ref when using recovery_infra_ref"
+            exit 1
+          fi
       - name: Check out test-service dependencies
+        id: core
         uses: actions/checkout@v5
         with:
           repository: drasi-project/drasi-core
           ref: ${{ inputs.drasi_core_ref }}
           path: drasi-core
+          persist-credentials: false
+      - name: Check out matching recovery test service and Building Comfort driver
+        if: env.BENCHMARK_ROOT == 'recovery-infra'
+        id: recovery
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.recovery_infra_ref }}
+          path: recovery-infra
           persist-credentials: false
       - name: Check out selected server
         if: inputs.drasi_server_ref != ''
@@ -208,7 +228,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev \
             libjq-dev libonig-dev libprotobuf-dev protobuf-compiler cmake clang libclang-dev
       - name: Build test service
-        working-directory: test-infra/e2e-test-framework
+        working-directory: ${{ env.BENCHMARK_ROOT }}/e2e-test-framework
         run: |
           JQ_LIB_DIR="/usr/lib/$(gcc -dumpmachine)"
           export JQ_LIB_DIR
@@ -220,10 +240,22 @@ jobs:
           cargo build --release --bin drasi-server
           echo "DRASI_SERVER_BIN=$PWD/target/release/drasi-server" >> "$GITHUB_ENV"
           echo "DRASI_SERVER_DIR=$PWD" >> "$GITHUB_ENV"
+      - name: Build matching recovery HTTP and query plugins
+        if: env.BENCHMARK_ROOT == 'recovery-infra'
+        working-directory: drasi-core
+        run: |
+          cargo build --locked --release --lib \
+            -p drasi-source-http -p drasi-reaction-http -p drasi-reaction-sse -p drasi-continuous-model-query \
+            --features drasi-source-http/dynamic-plugin,drasi-reaction-http/dynamic-plugin,drasi-reaction-sse/dynamic-plugin,drasi-continuous-model-query/dynamic-plugin
+          plugins="$(dirname "$DRASI_SERVER_BIN")/plugins"
+          mkdir -p "$plugins"
+          cp target/release/libdrasi_{source_http,reaction_http,reaction_sse,continuous_model_query}.so "$plugins/"
       - name: Run private Building Comfort test
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_SERVICE_BIN: ${{ github.workspace }}/test-infra/e2e-test-framework/target/release/test-service
+          TEST_SERVICE_BIN: ${{ github.workspace }}/${{ env.BENCHMARK_ROOT }}/e2e-test-framework/target/release/test-service
+          CORE_SHA: ${{ steps.core.outputs.commit }}
+          BENCHMARK_SHA: ${{ steps.recovery.outputs.commit || github.sha }}
           TEST_CORE_REF: ${{ inputs.drasi_core_ref }}
           DRASI_SERVER_REF: ${{ inputs.drasi_server_ref }}
           ARTIFACTS_DIR: ${{ runner.temp }}/suite/http_standard
@@ -235,20 +267,35 @@ jobs:
           mkdir -p "$ARTIFACTS_DIR"
           start=$(date -u +%FT%TZ)
           code=0
-          bash e2e-test-framework/examples/building_comfort/run_variant.sh >"$RUNNER_TEMP/benchmark.log" 2>&1 || code=$?
+          driver="$GITHUB_WORKSPACE/$BENCHMARK_ROOT/e2e-test-framework/examples/building_comfort"
+          # Recovery drivers without native metrics hooks need an external collector.
+          if [[ "$BENCHMARK_ROOT" == recovery-infra ]]; then
+            source e2e-test-framework/examples/server_metrics/server_metrics.sh
+            config="$driver/dynamic/base/drasi_server.empty.yaml"
+            printf '\ntelemetry:\n  profile: basic\n  metrics:\n    backend: prometheus\n    processMetrics: true\n' >> "$config"
+            jq -n '(env.QUERIES|split(" ")) as $ids | {queries:$ids, expected_reaction_ids:$ids}' > "$ARTIFACTS_DIR/effective-config.json"
+            sm_init "$ARTIFACTS_DIR" "$RUNNER_TEMP" 8090
+            sm_apply_telemetry_switch "$config"
+            sm_start --scenario building_comfort --variant "$VARIANT" --server-bin "$DRASI_SERVER_BIN" \
+              --server-ref "$DRASI_SERVER_REF" --core-ref "$TEST_CORE_REF" --repo-root "$GITHUB_WORKSPACE/$BENCHMARK_ROOT"
+          fi
+          bash "$driver/run_variant.sh" >"$RUNNER_TEMP/benchmark.log" 2>&1 || code=$?
+          if [[ "$BENCHMARK_ROOT" == recovery-infra ]]; then
+            sm_stop
+            sm_summarize "$ARTIFACTS_DIR/test_data_cache" >> "$RUNNER_TEMP/benchmark.log" 2>&1
+          fi
           echo "TEST_EXIT_CODE=$code" >> "$GITHUB_ENV"
           jq -cn --arg start "$start" --argjson code "$code" \
             '{variant:env.VARIANT, started_at:$start, completed_at:(now|todate), exit_code:$code}' \
             > "$RUNNER_TEMP/suite/suite-results.jsonl"
-          core_sha=$(git -C ../drasi-core rev-parse HEAD)
-          jq -n --arg core_sha "$core_sha" '{
+          jq -n '{
             schema_version:1, scenario:"building_comfort", workflow:"e2e-building-comfort.yml",
             event_name:env.GITHUB_EVENT_NAME, ref_name:env.GITHUB_REF_NAME, sha:env.GITHUB_SHA,
             run_id:env.GITHUB_RUN_ID, run_attempt:(env.GITHUB_RUN_ATTEMPT|tonumber),
             run_url:"\(env.GITHUB_SERVER_URL)/\(env.GITHUB_REPOSITORY)/actions/runs/\(env.GITHUB_RUN_ID)",
             vm_size:env.VM_SIZE, perf_profile:"github-hosted", variants:[env.VARIANT],
             queries:(env.QUERIES|split(" ")), inputs:{tracing:"off",
-              test_service_core_ref:env.TEST_CORE_REF, test_service_core_sha:$core_sha,
+              benchmark_sha:env.BENCHMARK_SHA, test_service_core_ref:env.TEST_CORE_REF, test_service_core_sha:env.CORE_SHA,
               drasi_server_ref:env.DRASI_SERVER_REF}
           }' > "$RUNNER_TEMP/labels.json"
       - name: Log in for private staging

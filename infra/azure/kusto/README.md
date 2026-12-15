@@ -51,7 +51,18 @@ use both roles**, even before the login steps. Do not use this for scheduled run
    Optionally append `-f drasi_server_ref="$SERVER_REF"` to build a trusted
    `drasi-project/drasi-server` revision instead of downloading the latest release.
    Prefer reviewed commit SHAs for both: these builds share the approved job.
-   Core is checked out alongside test-infra, not forced into the server's dependencies.
+   Core is checked out alongside test-infra and drasi-server. A server using
+   sibling path dependencies will also build against that core checkout.
+
+   **Recovery compatibility (temporary):** Add `-f recovery_infra_ref="$INFRA_REF"`
+   alongside `drasi_server_ref` to build test-service and run the HTTP scenario
+   from a trusted recovery test-infra branch, tag or SHA without native metrics hooks.
+   The three refs can differ and must be compatible. Leave `recovery_infra_ref`
+   blank to use the current test-infra checkout without recovery-specific steps.
+   It builds the HTTP, SSE and query plugins from the selected core and wraps
+   the recovery driver with this branch's metrics collector. The publisher stays
+   on `drasi-kusto-results`. See `Runs.Config.benchmark_sha` for the driver revision.
+
    Approve once. The job uses `http_standard`, both queries and no tracing;
    other inputs are ignored. It stages privately, restores,
    publishes and verifies counts, then reports the original benchmark exit code.

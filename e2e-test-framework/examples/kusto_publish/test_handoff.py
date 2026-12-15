@@ -270,6 +270,7 @@ class WorkflowTests(unittest.TestCase):
         cls.benchmark = load("building-comfort-azure")
         cls.suite = load(Path(cls.benchmark["jobs"]["test"]["uses"]).stem)
         cls.publisher = load("publish-kusto")
+        cls.smoke = load("e2e-building-comfort")["jobs"]["kusto-test"]
         cls.steps = {s["name"]: s for s in cls.suite["jobs"]["test"]["steps"]}
         cls.steps.update({s["name"]: s for s in cls.publisher["jobs"]["publish"]["steps"] if "name" in s})
         cls.steps.update({s["name"]: s for s in cls.publisher["jobs"]["resolve"]["steps"]})
@@ -288,6 +289,30 @@ class WorkflowTests(unittest.TestCase):
                         GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="a"*40, GITHUB_REF_NAME="main",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="drasi-project/test-infra",
                         GITHUB_EVENT_NAME="workflow_dispatch", VM_SIZE=VM)
+
+    def test_recovery_smoke_uses_matching_driver_and_keeps_failure_evidence(self):
+        step = next(s for s in self.smoke["steps"] if s.get("name") == "Run private Building Comfort test")
+        driver = self.root / "recovery-infra/e2e-test-framework/examples/building_comfort"
+        base = driver / "dynamic/base"
+        base.mkdir(parents=True)
+        (base / "drasi_server.empty.yaml").write_text("port: 8080\n")
+        (driver / "run_variant.sh").write_text('echo private; exit 7\n')
+        examples = self.root / "test-infra/e2e-test-framework/examples"
+        examples.mkdir(parents=True)
+        (examples / "server_metrics").symlink_to(ROOT / "e2e-test-framework/examples/server_metrics")
+        artifacts = self.root / "suite/http_standard"
+        env = dict(self.env, GITHUB_WORKSPACE=str(self.root), BENCHMARK_ROOT="recovery-infra",
+                   VM_SIZE="github_ubuntu_latest", VARIANT="http_standard", ARTIFACTS_DIR=str(artifacts),
+                   QUERIES="building-comfort building-comfort-floor-agg", DRASI_SERVER_BIN="/bin/false",
+                   DRASI_SERVER_REF="recovery", TEST_CORE_REF="recovery", CORE_SHA="b"*40,
+                   BENCHMARK_SHA="c"*40, METRICS_ENDPOINT="http://127.0.0.1:0/metrics")
+        result = subprocess.run(["bash", "-ec", step["run"]], cwd=self.root / "test-infra", env=env,
+                                capture_output=True, text=True, check=True)
+        self.assertNotIn("private", result.stdout)
+        self.assertEqual(json.loads((artifacts.parent / "suite-results.jsonl").read_text())["exit_code"], 7)
+        self.assertEqual(json.loads((artifacts / "effective-config.json").read_text())["expected_reaction_ids"],
+                         env["QUERIES"].split())
+        self.assertEqual(json.loads((self.root / "labels.json").read_text())["inputs"]["benchmark_sha"], "c"*40)
 
     def step(self, name, *, pre="", ok=True, **env):
         command = [sys.executable, "-c"] if self.steps[name].get("shell") == "python" else ["bash", "-ec"]

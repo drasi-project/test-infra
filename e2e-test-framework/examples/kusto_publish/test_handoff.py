@@ -38,6 +38,21 @@ class HandoffTests(unittest.TestCase):
         write_artifact(self.remote, **kw)
         shutil.copyfile(self.remote / "workflow-labels.json", self.labels)
 
+    def test_temporary_github_runner_roundtrip_is_manual_only(self):
+        self.fixture(variants=("http_standard",))
+        name = "runs/123/1/github_ubuntu_latest/bundle.zip"
+        labels = dict(json.loads(self.labels.read_text()), vm_size="github_ubuntu_latest",
+                      workflow="e2e-building-comfort.yml", perf_profile="github-hosted")
+        write_json(self.labels, labels)
+        handoff.pack(self.remote, self.labels, self.archive, name, "0")
+        handoff.restore(self.archive, self.out, name)
+        folder, = self.out.iterdir()
+        rows = convert.convert_artifact(folder, "t")
+        self.assertEqual(rows["Runs"][0]["RunKey"], "123.1.github_ubuntu_latest.http_standard")
+        self.assertTrue(rows["ReactionResults"])
+        with self.assertRaises(handoff.HandoffError):
+            handoff.read_labels(json.dumps(dict(labels, event_name="schedule")).encode(), name)
+
     def test_roundtrip_keeps_evidence_not_cache_or_remote_identity(self):
         self.fixture(tracing=True, exit_codes={"http_standard": 1})
         write_json(self.remote / "workflow-labels.json", {"run_id": "999"})

@@ -16,6 +16,8 @@ from pathlib import Path
 
 
 VMS = {"Standard_D4s_v3", "Standard_D4s_v6", "Standard_F4as_v7"}
+# TEMPORARY: never count a manual GitHub smoke test as a scheduled Azure SKU.
+SMOKE_RUNNER = "github_ubuntu_latest"
 VARIANTS = {"drasi_lib", "http_standard", "http_adaptive", "grpc_standard", "grpc_adaptive"}
 REACTION = r"building-comfort(?:-floor-agg)?"
 ROOT_FILES = {"suite-results.json", "suite-results.jsonl", "suite-results.jsonl.gz",
@@ -38,7 +40,7 @@ class HandoffError(ValueError):
 
 def identity(name):
     match = re.fullmatch(rf"runs/({POSITIVE})/({POSITIVE})/([A-Za-z0-9_]+)/bundle\.zip", name)
-    if not match or match[3] not in VMS:
+    if not match or match[3] not in VMS | {SMOKE_RUNNER}:
         raise HandoffError("Unexpected Blob path; inspect the original run prefix privately")
     return match[1], int(match[2]), match[3]
 
@@ -54,6 +56,10 @@ def read_labels(raw, name):
             and labels.get("event_name") in ("schedule", "workflow_dispatch")):
         raise HandoffError("Workflow labels do not identify the original benchmark bundle")
     variants = labels.get("variants")
+    if vm == SMOKE_RUNNER and (labels["event_name"] != "workflow_dispatch"
+                               or labels.get("workflow") != "e2e-building-comfort.yml"
+                               or variants != ["http_standard"]):
+        raise HandoffError("Unexpected GitHub smoke test labels")
     if not isinstance(variants, list) or not variants or any(v not in VARIANTS for v in variants) or \
             len(set(variants)) != len(variants):
         raise HandoffError("Invalid selected variants in workflow labels")

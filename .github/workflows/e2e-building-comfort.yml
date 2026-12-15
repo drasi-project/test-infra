@@ -28,6 +28,10 @@ name: E2E - building_comfort
 on:
   workflow_dispatch:
     inputs:
+      kusto_test:
+        description: "TEMPORARY: private Kusto smoke test on drasi-kusto-results (http_standard only; ignores other inputs)"
+        type: boolean
+        default: false
       # --- Variants (one checkbox each; GitHub renders booleans as checkboxes) ---
       drasi_lib:
         description: "drasi_lib (embedded, in-process)"
@@ -137,10 +141,111 @@ permissions:
   contents: read
 
 jobs:
+  # TEMPORARY: remove this job, the input and select-variants guard after verification.
+  kusto-test:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.kusto_test &&
+      github.repository == 'drasi-project/test-infra' && github.ref == 'refs/heads/drasi-kusto-results'
+    runs-on: ubuntu-latest
+    environment: kusto-test
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 90
+    env:
+      VARIANT: http_standard
+      VM_SIZE: github_ubuntu_latest
+      PUBLISHER: e2e-test-framework/examples/kusto_publish
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check environment and install dependencies
+        env:
+          ACCOUNT: ${{ vars.KUSTO_STAGE_ACCOUNT }}
+          CLUSTER: ${{ vars.KUSTO_CLUSTER_URI }}
+          DATABASE: ${{ vars.KUSTO_DATABASE }}
+          STAGER: ${{ secrets.KUSTO_STAGE_CLIENT_ID }}
+          PUBLISHER_ID: ${{ secrets.KUSTO_CLIENT_ID }}
+          TENANT: ${{ secrets.KUSTO_TENANT_ID }}
+        run: |
+          [[ -n "$ACCOUNT" && -n "$CLUSTER" && -n "$DATABASE" && -n "$STAGER" && -n "$PUBLISHER_ID" && -n "$TENANT" ]] ||
+            { echo "::error::Incomplete kusto-test environment"; exit 1; }
+          python -m pip install -r "$PUBLISHER/requirements.txt"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev \
+            libjq-dev libonig-dev libprotobuf-dev protobuf-compiler cmake clang libclang-dev
+      - name: Build test service
+        working-directory: e2e-test-framework
+        run: |
+          JQ_LIB_DIR="/usr/lib/$(gcc -dumpmachine)"
+          export JQ_LIB_DIR
+          cargo build --release --locked --manifest-path test-service/Cargo.toml
+      - name: Run private Building Comfort test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_SERVICE_BIN: ${{ github.workspace }}/e2e-test-framework/target/release/test-service
+          ARTIFACTS_DIR: ${{ runner.temp }}/suite/http_standard
+          WORK_DIR: ${{ runner.temp }}/ci_work
+          QUERIES: building-comfort building-comfort-floor-agg
+        run: |
+          umask 077
+          unset GITHUB_STEP_SUMMARY
+          mkdir -p "$ARTIFACTS_DIR"
+          start=$(date -u +%FT%TZ)
+          code=0
+          bash e2e-test-framework/examples/building_comfort/run_variant.sh >"$RUNNER_TEMP/benchmark.log" 2>&1 || code=$?
+          echo "TEST_EXIT_CODE=$code" >> "$GITHUB_ENV"
+          jq -cn --arg start "$start" --argjson code "$code" \
+            '{variant:env.VARIANT, started_at:$start, completed_at:(now|todate), exit_code:$code}' \
+            > "$RUNNER_TEMP/suite/suite-results.jsonl"
+          jq -n '{
+            schema_version:1, scenario:"building_comfort", workflow:"e2e-building-comfort.yml",
+            event_name:env.GITHUB_EVENT_NAME, ref_name:env.GITHUB_REF_NAME, sha:env.GITHUB_SHA,
+            run_id:env.GITHUB_RUN_ID, run_attempt:(env.GITHUB_RUN_ATTEMPT|tonumber),
+            run_url:"\(env.GITHUB_SERVER_URL)/\(env.GITHUB_REPOSITORY)/actions/runs/\(env.GITHUB_RUN_ID)",
+            vm_size:env.VM_SIZE, perf_profile:"github-hosted", variants:[env.VARIANT],
+            queries:(env.QUERIES|split(" ")), inputs:{tracing:"off"}
+          }' > "$RUNNER_TEMP/labels.json"
+      - name: Log in for private staging
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.KUSTO_STAGE_CLIENT_ID }}
+          tenant-id: ${{ secrets.KUSTO_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Stage private bundle
+        env:
+          KUSTO_STAGE_ACCOUNT: ${{ vars.KUSTO_STAGE_ACCOUNT }}
+        run: |
+          umask 077
+          python "$PUBLISHER/handoff.py" stage "$RUNNER_TEMP/suite" "$RUNNER_TEMP/labels.json"
+          az account clear
+      - name: Log in as publisher
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.KUSTO_CLIENT_ID }}
+          tenant-id: ${{ secrets.KUSTO_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Restore, publish and verify Kusto counts
+        env:
+          KUSTO_STAGE_ACCOUNT: ${{ vars.KUSTO_STAGE_ACCOUNT }}
+          CLUSTER: ${{ vars.KUSTO_CLUSTER_URI }}
+          DATABASE: ${{ vars.KUSTO_DATABASE }}
+        run: |
+          umask 077
+          python "$PUBLISHER/handoff.py" download "$GITHUB_RUN_ID" "$RUNNER_TEMP/restored"
+          python "$PUBLISHER/publish.py" --artifacts "$RUNNER_TEMP/restored" --cluster "$CLUSTER" --database "$DATABASE" 2>/dev/null
+      - name: Report original benchmark result
+        run: exit "$TEST_EXIT_CODE"
+
   # Resolve the selected variants into a JSON array consumed by the run job's
   # matrix. workflow_dispatch uses the per-variant checkboxes; scheduled runs
   # (checkboxes absent) cover every variant.
   select-variants:
+    if: ${{ !inputs.kusto_test }}
     name: select variants
     runs-on: ubuntu-latest
     outputs:

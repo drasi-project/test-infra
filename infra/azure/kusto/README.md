@@ -24,6 +24,41 @@ StorageV2/Standard_LRS requires HTTPS and TLS 1.2 or newer. Shared Key and anony
 blob access are disabled; the container is private. Both Blob and ADX have reachable
 public endpoints for GitHub-hosted runners: **private data, not a private network**.
 
+## TEMPORARY: one-approval GitHub runner smoke test (remove before merge)
+
+Use only for a fresh test deployment. This exception replaces the normal two-job
+setup below. Both identities trust the same job, so **all code in that job can
+use both roles**, even before the login steps. Do not use this for scheduled runs.
+
+1. Create the `kusto-test` GitHub environment with **Selected branches and tags**:
+   one exact **Branch** rule `drasi-kusto-results`, no tags. Require a trusted
+   reviewer, disable administrator bypass, and review the exact commit before
+   approval. Allow self-review only if team policy permits approving your own run.
+2. Follow the deployment instructions below, adding `githubEnvironment=kusto-test`
+   to **both** `what-if` and `create`. Do not use the previous branch-based preview.
+   Expect `github-kusto-test` on the stager and `github-kusto` on the publisher,
+   both with subject `repo:drasi-project/test-infra:environment:kusto-test`.
+   Verify neither identity has any branch credentials. Incremental deployment
+   does not remove old credentials. The test tenant can lose data at rotation.
+3. Set these values **only in the `kusto-test` environment** from deployment outputs:
+   secrets `KUSTO_STAGE_CLIENT_ID` (`stageClientId`), `KUSTO_CLIENT_ID` (`ciClientId`),
+   `KUSTO_TENANT_ID` (`tenantId`); variables `KUSTO_STAGE_ACCOUNT` (`stageAccountName`),
+   `KUSTO_CLUSTER_URI` (`clusterUri`), `KUSTO_DATABASE` (`databaseName`).
+   Skip the normal repository settings and leave `KUSTO_PUBLISH_SCHEDULED` unset.
+4. After pushing the reviewed changes, run
+   `gh workflow run e2e-building-comfort.yml --ref drasi-kusto-results -f kusto_test=true`.
+   Approve once. The job uses the latest server release, `http_standard`, both
+   queries and no tracing; other inputs are ignored. It stages privately, restores,
+   publishes and verifies counts, then reports the original benchmark exit code.
+   No Azure VM is created. Check `Runs | where RunId == "<numeric run ID>"` and
+   `ReactionResults | where RunKey startswith "<numeric run ID>."` in ADX.
+5. **Rollback before merge:** stop pending runs, revoke `github-kusto-test` on
+   the stager and `github-kusto` on the test publisher, and verify neither identity
+   trusts `environment:kusto-test` before deleting the environment. Revert the
+   temporary workflow, handoff/test, template and guide changes. Use the normal
+   protected setup below for future deployment. Removing trust does not stop
+   cluster charges; stop or retire test resources separately when no longer needed.
+
 ## Before provisioning: establish the GitHub trust boundary
 
 Do this **before creating the Azure federated credentials**, not just before setting

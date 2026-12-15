@@ -182,9 +182,21 @@ resource stager 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = 
   location: location
 }
 
+// TEMPORARY: kusto-test replaces all branch trust for the single-job smoke test.
+var smokeTest = githubEnvironment == 'kusto-test'
+resource smokeStageCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2024-11-30' = if (smokeTest) {
+  parent: stager
+  name: 'github-kusto-test'
+  properties: {
+    issuer: issuer
+    audiences: audiences
+    subject: 'repo:${githubRepo}:environment:kusto-test'
+  }
+}
+
 // Entra does not support concurrent credential creation on the same identity.
 @batchSize(1)
-resource stageCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2024-11-30' = [for branch in trustedStageBranches: {
+resource stageCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2024-11-30' = [for branch in (smokeTest ? [] : trustedStageBranches): {
   parent: stager
   name: 'branch-${uniqueString(branch)}'
   properties: {

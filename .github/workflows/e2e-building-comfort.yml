@@ -29,9 +29,14 @@ on:
   workflow_dispatch:
     inputs:
       kusto_test:
-        description: "TEMPORARY: private Kusto smoke test on drasi-kusto-results (http_standard only; ignores other inputs)"
+        description: "TEMPORARY: private Kusto smoke test on drasi-kusto-results (http_standard; only core and server refs apply)"
         type: boolean
         default: false
+      drasi_core_ref:
+        description: "Required for Kusto smoke test only: trusted drasi-project/drasi-core branch, tag or SHA for test-service."
+        type: string
+        required: false
+        default: ""
       # --- Variants (one checkbox each; GitHub renders booleans as checkboxes) ---
       drasi_lib:
         description: "drasi_lib (embedded, in-process)"
@@ -141,7 +146,7 @@ permissions:
   contents: read
 
 jobs:
-  # TEMPORARY: remove this job, the input and select-variants guard after verification.
+  # TEMPORARY: remove this job, its two inputs and select-variants guard after verification.
   kusto-test:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.kusto_test &&
@@ -152,6 +157,9 @@ jobs:
       contents: read
       id-token: write
     timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: test-infra
     env:
       VARIANT: http_standard
       VM_SIZE: github_ubuntu_latest
@@ -159,6 +167,27 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          path: test-infra
+          persist-credentials: false
+      - name: Require a core revision
+        env:
+          CORE_REF: ${{ inputs.drasi_core_ref }}
+        run: |
+          [[ -n "$CORE_REF" ]] || { echo "::error::Set drasi_core_ref for the Kusto smoke test"; exit 1; }
+      - name: Check out test-service dependencies
+        uses: actions/checkout@v5
+        with:
+          repository: drasi-project/drasi-core
+          ref: ${{ inputs.drasi_core_ref }}
+          path: drasi-core
+          persist-credentials: false
+      - name: Check out selected server
+        if: inputs.drasi_server_ref != ''
+        uses: actions/checkout@v5
+        with:
+          repository: drasi-project/drasi-server
+          ref: ${{ inputs.drasi_server_ref }}
+          path: drasi-server
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -179,15 +208,24 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev \
             libjq-dev libonig-dev libprotobuf-dev protobuf-compiler cmake clang libclang-dev
       - name: Build test service
-        working-directory: e2e-test-framework
+        working-directory: test-infra/e2e-test-framework
         run: |
           JQ_LIB_DIR="/usr/lib/$(gcc -dumpmachine)"
           export JQ_LIB_DIR
           cargo build --release --locked --manifest-path test-service/Cargo.toml
+      - name: Build selected server
+        if: inputs.drasi_server_ref != ''
+        working-directory: drasi-server
+        run: |
+          cargo build --release --bin drasi-server
+          echo "DRASI_SERVER_BIN=$PWD/target/release/drasi-server" >> "$GITHUB_ENV"
+          echo "DRASI_SERVER_DIR=$PWD" >> "$GITHUB_ENV"
       - name: Run private Building Comfort test
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_SERVICE_BIN: ${{ github.workspace }}/e2e-test-framework/target/release/test-service
+          TEST_SERVICE_BIN: ${{ github.workspace }}/test-infra/e2e-test-framework/target/release/test-service
+          TEST_CORE_REF: ${{ inputs.drasi_core_ref }}
+          DRASI_SERVER_REF: ${{ inputs.drasi_server_ref }}
           ARTIFACTS_DIR: ${{ runner.temp }}/suite/http_standard
           WORK_DIR: ${{ runner.temp }}/ci_work
           QUERIES: building-comfort building-comfort-floor-agg
@@ -202,13 +240,16 @@ jobs:
           jq -cn --arg start "$start" --argjson code "$code" \
             '{variant:env.VARIANT, started_at:$start, completed_at:(now|todate), exit_code:$code}' \
             > "$RUNNER_TEMP/suite/suite-results.jsonl"
-          jq -n '{
+          core_sha=$(git -C ../drasi-core rev-parse HEAD)
+          jq -n --arg core_sha "$core_sha" '{
             schema_version:1, scenario:"building_comfort", workflow:"e2e-building-comfort.yml",
             event_name:env.GITHUB_EVENT_NAME, ref_name:env.GITHUB_REF_NAME, sha:env.GITHUB_SHA,
             run_id:env.GITHUB_RUN_ID, run_attempt:(env.GITHUB_RUN_ATTEMPT|tonumber),
             run_url:"\(env.GITHUB_SERVER_URL)/\(env.GITHUB_REPOSITORY)/actions/runs/\(env.GITHUB_RUN_ID)",
             vm_size:env.VM_SIZE, perf_profile:"github-hosted", variants:[env.VARIANT],
-            queries:(env.QUERIES|split(" ")), inputs:{tracing:"off"}
+            queries:(env.QUERIES|split(" ")), inputs:{tracing:"off",
+              test_service_core_ref:env.TEST_CORE_REF, test_service_core_sha:$core_sha,
+              drasi_server_ref:env.DRASI_SERVER_REF}
           }' > "$RUNNER_TEMP/labels.json"
       - name: Log in for private staging
         uses: azure/login@v3

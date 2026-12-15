@@ -45,10 +45,15 @@ use both roles**, even before the login steps. Do not use this for scheduled run
    `KUSTO_TENANT_ID` (`tenantId`); variables `KUSTO_STAGE_ACCOUNT` (`stageAccountName`),
    `KUSTO_CLUSTER_URI` (`clusterUri`), `KUSTO_DATABASE` (`databaseName`).
    Skip the normal repository settings and leave `KUSTO_PUBLISH_SCHEDULED` unset.
-4. After pushing the reviewed changes, run
-   `gh workflow run e2e-building-comfort.yml --ref drasi-kusto-results -f kusto_test=true`.
-   Approve once. The job uses the latest server release, `http_standard`, both
-   queries and no tracing; other inputs are ignored. It stages privately, restores,
+4. Set `CORE_REF` to a trusted `drasi-project/drasi-core` branch, tag or SHA
+   compatible with the test-service path dependencies and lockfile. Run
+   `gh workflow run e2e-building-comfort.yml --ref drasi-kusto-results -f kusto_test=true -f drasi_core_ref="$CORE_REF"`.
+   Optionally append `-f drasi_server_ref="$SERVER_REF"` to build a trusted
+   `drasi-project/drasi-server` revision instead of downloading the latest release.
+   Prefer reviewed commit SHAs for both: these builds share the approved job.
+   Core is checked out alongside test-infra, not forced into the server's dependencies.
+   Approve once. The job uses `http_standard`, both queries and no tracing;
+   other inputs are ignored. It stages privately, restores,
    publishes and verifies counts, then reports the original benchmark exit code.
    No Azure VM is created. Check `Runs | where RunId == "<numeric run ID>"` and
    `ReactionResults | where RunKey startswith "<numeric run ID>."` in ADX.

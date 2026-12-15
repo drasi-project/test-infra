@@ -1,0 +1,715 @@
+name: Building comfort Azure VM suite
+
+on:
+  workflow_call:
+    secrets:
+      AZURE_CLIENT_ID:
+        required: true
+      AZURE_TENANT_ID:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AZURE_RESOURCE_GROUP: drasi-e2e-test-infra
+  BICEP_FILE: infra/azure/test-vm/main.bicep
+  ADMIN_USERNAME: githubrunner
+  LOCAL_ARTIFACTS_DIR: ${{ github.workspace }}/azure-test-artifacts
+  REMOTE_ROOT: /opt/drasi-test
+  PERF_PROFILE_ID: ""
+  VM_PUBLIC_IP: ""
+  TEST_EXIT_CODE: ""
+
+jobs:
+  test:
+    name: building_comfort / ${{ matrix.vm_size }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        vm_size: ${{ fromJSON(github.event_name == 'schedule' && '["Standard_D4s_v3","Standard_D4s_v6","Standard_F4as_v7"]' || format('[{0}]', toJSON(github.event.inputs.vm_size || 'Standard_D4s_v6'))) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Record start time
+        run: echo "RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Resolve test inputs
+        env:
+          IN_LOCATION: ${{ github.event.inputs.location }}
+          IN_VM_SIZE: ${{ matrix.vm_size }}
+          IN_OS_DISK_TYPE: ${{ github.event.inputs.os_disk_type }}
+          IN_OS_DISK_SIZE_GB: ${{ github.event.inputs.os_disk_size_gb }}
+          V_DRASI_LIB: ${{ github.event.inputs.drasi_lib }}
+          V_HTTP_STD: ${{ github.event.inputs.http_standard }}
+          V_HTTP_ADAPTIVE: ${{ github.event.inputs.http_adaptive }}
+          V_GRPC_STD: ${{ github.event.inputs.grpc_standard }}
+          V_GRPC_ADAPTIVE: ${{ github.event.inputs.grpc_adaptive }}
+          V_Q_MAIN: ${{ github.event.inputs.query_building_comfort }}
+          V_Q_AGG: ${{ github.event.inputs.query_floor_agg }}
+          IN_SERVER_VERSION: ${{ github.event.inputs.drasi_server_version }}
+          IN_SERVER_REPO: ${{ github.event.inputs.drasi_server_repo }}
+          IN_SERVER_REF: ${{ github.event.inputs.drasi_server_ref }}
+          IN_BATCHING_SPEED: ${{ github.event.inputs.batching_speed }}
+          IN_QUERY_TUNING: ${{ github.event.inputs.query_tuning }}
+          IN_PERSIST_INDEX: ${{ github.event.inputs.persist_index }}
+          IN_STATE_STORE: ${{ github.event.inputs.state_store }}
+          IN_BOOTSTRAP_SIZE: ${{ github.event.inputs.bootstrap_size }}
+          IN_TIMEOUT_MINUTES: ${{ github.event.inputs.timeout_minutes }}
+          IN_PLUGIN_REGISTRY: ${{ github.event.inputs.plugin_registry }}
+          IN_PLUGIN_TAG: ${{ github.event.inputs.plugin_tag }}
+          IN_TRACING: ${{ github.event.inputs.tracing }}
+        run: |
+          set -euo pipefail
+
+          IN_LOCATION="${IN_LOCATION:-westus3}"
+          IN_VM_SIZE="${IN_VM_SIZE:-Standard_D4s_v6}"
+          tracing="${IN_TRACING:-off}"
+          [[ "$GITHUB_EVENT_NAME" != schedule ]] || tracing=off
+          case "$tracing" in
+            off) server_tracing=off; ratio=0.01 ;;
+            0.01|0.1|1.0) server_tracing=on; ratio="$tracing" ;;
+            *) echo "::error::Unsupported tracing choice"; exit 1 ;;
+          esac
+
+          # Values persisted to GITHUB_ENV must not introduce another line.
+          for value in "$IN_PLUGIN_REGISTRY" "$IN_PLUGIN_TAG" "$IN_BATCHING_SPEED" "$IN_QUERY_TUNING" \
+              "$IN_PERSIST_INDEX" "$IN_STATE_STORE" "$IN_BOOTSTRAP_SIZE"; do
+            [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || { echo "::error::Invalid multiline input"; exit 1; }
+          done
+          [[ "$IN_LOCATION" =~ ^[A-Za-z0-9][A-Za-z0-9\ -]*$ && "$IN_VM_SIZE" =~ ^Standard_(D4s_v[36]|F4as_v7)$ ]] || {
+            echo "::error::Invalid Azure region or VM size"; exit 1;
+          }
+
+          variant_arr=()
+          if [[ -z "$V_DRASI_LIB$V_HTTP_STD$V_HTTP_ADAPTIVE$V_GRPC_STD$V_GRPC_ADAPTIVE" ]]; then
+            # Scheduled runs have no workflow_dispatch inputs.
+            variant_arr=(drasi_lib http_standard http_adaptive grpc_standard grpc_adaptive)
+          else
+            [[ "$V_DRASI_LIB" == "true" ]] && variant_arr+=(drasi_lib)
+            [[ "$V_HTTP_STD" == "true" ]] && variant_arr+=(http_standard)
+            [[ "$V_HTTP_ADAPTIVE" == "true" ]] && variant_arr+=(http_adaptive)
+            [[ "$V_GRPC_STD" == "true" ]] && variant_arr+=(grpc_standard)
+            [[ "$V_GRPC_ADAPTIVE" == "true" ]] && variant_arr+=(grpc_adaptive)
+          fi
+          (( ${#variant_arr[@]} > 0 )) || {
+            echo "ERROR: no variants selected. Tick at least one checkbox." >&2
+            exit 1
+          }
+          variants="${variant_arr[*]}"
+
+          # Query selection. Empty (scheduled runs, no dispatch inputs) = both.
+          # Deselecting a query drops it and its subscribing reaction.
+          queries_arr=()
+          if [[ -z "$V_Q_MAIN$V_Q_AGG" ]]; then
+            queries_arr=(building-comfort building-comfort-floor-agg)
+          else
+            [[ "$V_Q_MAIN" == "true" ]] && queries_arr+=(building-comfort)
+            [[ "$V_Q_AGG" == "true" ]] && queries_arr+=(building-comfort-floor-agg)
+          fi
+          (( ${#queries_arr[@]} > 0 )) || {
+            echo "ERROR: no queries selected. Tick at least one query." >&2
+            exit 1
+          }
+          queries="${queries_arr[*]}"
+
+          bootstrap_size="${IN_BOOTSTRAP_SIZE:-off}"
+          timeout_minutes="${IN_TIMEOUT_MINUTES:-30}"
+          os_disk_type="${IN_OS_DISK_TYPE:-Premium_LRS}"
+          os_disk_size_gb="${IN_OS_DISK_SIZE_GB:-128}"
+          [[ "$bootstrap_size" == "off" ]] && bootstrap_size=""
+
+          [[ "$timeout_minutes" =~ ^[1-9][0-9]*$ ]] || {
+            echo "Invalid timeout_minutes" >&2
+            exit 1
+          }
+          [[ -z "$IN_SERVER_VERSION" || "$IN_SERVER_VERSION" =~ ^[A-Za-z0-9._-]+$ ]] || {
+            echo "drasi_server_version contains unsupported characters" >&2
+            exit 1
+          }
+          [[ -z "$IN_SERVER_REPO" || "$IN_SERVER_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || {
+            echo "drasi_server_repo must be of the form owner/name" >&2
+            exit 1
+          }
+          [[ -z "$IN_SERVER_REF" || "$IN_SERVER_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || {
+            echo "drasi_server_ref contains unsupported characters" >&2
+            exit 1
+          }
+          case "$os_disk_type" in
+            Premium_LRS|StandardSSD_LRS|Standard_LRS) ;;
+            *)
+              echo "Unsupported OS disk type" >&2
+              exit 1
+              ;;
+          esac
+          [[ "$os_disk_size_gb" =~ ^(64|128|256|512)$ ]] || {
+            echo "Unsupported OS disk size" >&2
+            exit 1
+          }
+
+          {
+            echo "LOCATION=$IN_LOCATION"
+            echo "VM_SIZE=$IN_VM_SIZE"
+            echo "OS_DISK_TYPE=$os_disk_type"
+            echo "OS_DISK_SIZE_GB=$os_disk_size_gb"
+            echo "PERF_PROFILE_ID=azure-ephemeral-${IN_VM_SIZE}-${os_disk_type}-${os_disk_size_gb}gb"
+            echo "VARIANTS=$variants"
+            echo "QUERIES=$queries"
+            echo "DRASI_SERVER_VERSION=$IN_SERVER_VERSION"
+            echo "DRASI_SERVER_REPO=$IN_SERVER_REPO"
+            echo "DRASI_SERVER_REF=$IN_SERVER_REF"
+            echo "BATCHING_SPEED=${IN_BATCHING_SPEED:-10000}"
+            echo "QUERY_TUNING=${IN_QUERY_TUNING:-10000}"
+            echo "PERSIST_INDEX=${IN_PERSIST_INDEX:-false}"
+            echo "STATE_STORE=${IN_STATE_STORE:-false}"
+            echo "BOOTSTRAP_SIZE=$bootstrap_size"
+            echo "TIMEOUT_SECS=$(( timeout_minutes * 60 ))"
+            echo "DRASI_PLUGIN_REGISTRY=$IN_PLUGIN_REGISTRY"
+            echo "DRASI_PLUGIN_TAG=$IN_PLUGIN_TAG"
+            echo "SERVER_TRACING=$server_tracing"
+            echo "TRACE_SAMPLE_RATIO=$ratio"
+          } >> "$GITHUB_ENV"
+
+      - name: Write workflow labels
+        id: labels
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$LOCAL_ARTIFACTS_DIR"
+          # Keep the authoritative copy outside the destination of every remote transfer.
+          jq -n 'env as $e | {
+            schema_version: 1, scenario: "building_comfort", workflow: "building-comfort-azure.yml",
+            event_name: $e.GITHUB_EVENT_NAME, ref_name: $e.GITHUB_REF_NAME, sha: $e.GITHUB_SHA,
+            run_id: $e.GITHUB_RUN_ID, run_attempt: ($e.GITHUB_RUN_ATTEMPT|tonumber),
+            run_url: ($e.GITHUB_SERVER_URL+"/"+$e.GITHUB_REPOSITORY+"/actions/runs/"+$e.GITHUB_RUN_ID),
+            region: $e.LOCATION, vm_size: $e.VM_SIZE, os_disk_type: $e.OS_DISK_TYPE,
+            os_disk_size_gb: ($e.OS_DISK_SIZE_GB|tonumber), perf_profile: $e.PERF_PROFILE_ID,
+            variants: ($e.VARIANTS|split(" ")), queries: ($e.QUERIES|split(" ")),
+            inputs: {batching_speed: $e.BATCHING_SPEED, query_tuning: $e.QUERY_TUNING,
+              persist_index: ($e.PERSIST_INDEX == "true"), state_store: ($e.STATE_STORE == "true"),
+              bootstrap_size: $e.BOOTSTRAP_SIZE, drasi_server_version: $e.DRASI_SERVER_VERSION,
+              drasi_server_repo: $e.DRASI_SERVER_REPO, drasi_server_ref: $e.DRASI_SERVER_REF,
+              plugin_registry: $e.DRASI_PLUGIN_REGISTRY, plugin_tag: $e.DRASI_PLUGIN_TAG,
+              tracing: (if $e.SERVER_TRACING == "on" then $e.TRACE_SAMPLE_RATIO else "off" end)}
+          }' > "$RUNNER_TEMP/workflow-labels.json"
+          cp "$RUNNER_TEMP/workflow-labels.json" "$LOCAL_ARTIFACTS_DIR/workflow-labels.json"
+
+      - name: Log in to Azure with OIDC
+        uses: azure/login@v3
+        env:
+          AZURE_CORE_OUTPUT: none
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check VM image, SKU and quota
+        env:
+          MATRIX_JOB_INDEX: ${{ strategy.job-index }}
+        run: |
+          set -euo pipefail
+          IN_LOCATION="$LOCATION"
+          IN_VM_SIZE="$VM_SIZE"
+          resource_prefix="drasiperf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${MATRIX_JOB_INDEX}"
+          deployment_name="test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${MATRIX_JOB_INDEX}"
+          az() { command az "$@" 2>/dev/null || { echo "::error::Azure VM preflight failed; check image, SKU and quota" >&2; return 1; }; }
+          image_version="$(
+            az vm image show \
+              --location "$IN_LOCATION" \
+              --urn Canonical:ubuntu-24_04-lts:server:latest \
+              --query name \
+              --output tsv
+          )"
+          [[ "$image_version" =~ ^[0-9.]+$ ]] || {
+            echo "Could not resolve the stable Ubuntu 24.04 image in $IN_LOCATION" >&2
+            exit 1
+          }
+
+          az vm image show \
+            --location "$IN_LOCATION" \
+            --urn "Canonical:ubuntu-24_04-lts:server:$image_version" \
+            --output none
+          echo "Resolved Ubuntu image: Canonical:ubuntu-24_04-lts:server:$image_version"
+
+          sku_json="$(
+            az vm list-skus \
+              --location "$IN_LOCATION" \
+              --resource-type virtualMachines \
+              --size "$IN_VM_SIZE" \
+              --all \
+              --query '[0]' \
+              --output json
+          )"
+          [[ "$sku_json" != "null" ]] || {
+            echo "VM SKU $IN_VM_SIZE is not offered in $IN_LOCATION" >&2
+            exit 1
+          }
+          restriction_count="$(jq '.restrictions | length' <<< "$sku_json")"
+          if (( restriction_count > 0 )); then
+            echo "VM SKU $IN_VM_SIZE is restricted for this subscription in $IN_LOCATION:" >&2
+            exit 1
+          fi
+          echo "Validated VM SKU availability: $IN_VM_SIZE in $IN_LOCATION"
+
+          sku_family="$(jq -r '.family' <<< "$sku_json")"
+          required_cores="$(jq -r '[.capabilities[] | select(.name == "vCPUs")][0].value' <<< "$sku_json")"
+          quota_json="$(
+            az vm list-usage \
+              --location "$IN_LOCATION" \
+              --query "[?name.value=='$sku_family'] | [0]" \
+              --output json
+          )"
+          [[ "$quota_json" != "null" ]] || {
+            echo "Could not resolve quota $sku_family in $IN_LOCATION" >&2
+            exit 1
+          }
+          quota_current="$(jq -r '.currentValue' <<< "$quota_json")"
+          quota_limit="$(jq -r '.limit' <<< "$quota_json")"
+          quota_available=$(( quota_limit - quota_current ))
+          if (( quota_available < required_cores )); then
+            minimum_limit=$(( quota_current + required_cores ))
+            echo "Insufficient $sku_family quota in $IN_LOCATION." >&2
+            echo "Current usage: $quota_current cores; limit: $quota_limit cores." >&2
+            echo "The selected $IN_VM_SIZE requires $required_cores cores." >&2
+            echo "Request a quota limit of at least $minimum_limit cores." >&2
+            exit 1
+          fi
+          echo "Validated VM quota: $quota_available available $sku_family cores; $required_cores required"
+
+          {
+            echo "IMAGE_VERSION=$image_version"
+            echo "RESOURCE_PREFIX=$resource_prefix"
+            echo "DEPLOYMENT_NAME=$deployment_name"
+            echo "VM_NAME=${resource_prefix}-vm"
+            echo "NIC_NAME=${resource_prefix}-nic"
+            echo "PUBLIC_IP_NAME=${resource_prefix}-pip"
+            echo "NSG_NAME=${resource_prefix}-nsg"
+            echo "VNET_NAME=${resource_prefix}-vnet"
+          } >> "$GITHUB_ENV"
+
+      - name: Ensure Azure resource group
+        run: |
+          set -euo pipefail
+          az group create \
+            --name "$AZURE_RESOURCE_GROUP" \
+            --location "$LOCATION" \
+            --output none 2>/dev/null || { echo "::error::Could not ensure the test resource group"; exit 1; }
+
+      - name: Generate ephemeral SSH key
+        run: |
+          set -euo pipefail
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/test_ssh"
+          echo "SSH_PRIVATE_KEY=$RUNNER_TEMP/test_ssh" >> "$GITHUB_ENV"
+
+      - name: Deploy test VM
+        run: |
+          set -euo pipefail
+          controller_ip="$(curl -fsSL --retry 3 https://api.ipify.org)"
+          [[ "$controller_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Could not resolve the GitHub runner IPv4 address" >&2
+            exit 1
+          }
+
+          az deployment group create \
+            --name "$DEPLOYMENT_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file "$BICEP_FILE" \
+            --parameters \
+              resourcePrefix="$RESOURCE_PREFIX" \
+              location="$LOCATION" \
+              vmSize="$VM_SIZE" \
+              osDiskSizeGB="$OS_DISK_SIZE_GB" \
+              osDiskStorageAccountType="$OS_DISK_TYPE" \
+              imageVersion="$IMAGE_VERSION" \
+              adminUsername="$ADMIN_USERNAME" \
+              sshPublicKey="$(cat "$SSH_PRIVATE_KEY.pub")" \
+              sshSourceAddress="$controller_ip/32" \
+            --only-show-errors \
+            --output json > "$RUNNER_TEMP/deployment.json" 2>/dev/null || {
+              echo "::error::VM deployment failed; inspect the deployment in the test subscription"; exit 1;
+            }
+
+          public_ip="$(jq -r '.properties.outputs.publicIpAddress.value' "$RUNNER_TEMP/deployment.json")"
+          [[ "$public_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "The deployment did not return a public IP address" >&2
+            exit 1
+          }
+          echo "VM_PUBLIC_IP=$public_ip" >> "$GITHUB_ENV"
+
+      - name: Wait for SSH
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            if ssh \
+              -i "$SSH_PRIVATE_KEY" \
+              -o BatchMode=yes \
+              -o ConnectTimeout=5 \
+              -o StrictHostKeyChecking=accept-new \
+              "$ADMIN_USERNAME@$VM_PUBLIC_IP" true >/dev/null 2>&1; then
+              exit 0
+            fi
+            echo "Waiting for SSH ($attempt/60)"
+            sleep 10
+          done
+          echo "Timed out waiting for SSH" >&2
+          exit 1
+
+      - name: Package test workspace
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz --output="$RUNNER_TEMP/test-infra.tar.gz" "$GITHUB_SHA"
+
+          {
+            printf 'VARIANTS=%q\n' "$VARIANTS"
+            printf 'QUERIES=%q\n' "$QUERIES"
+            printf 'DRASI_SERVER_VERSION=%q\n' "$DRASI_SERVER_VERSION"
+            printf 'DRASI_SERVER_REPO=%q\n' "$DRASI_SERVER_REPO"
+            printf 'DRASI_SERVER_REF=%q\n' "$DRASI_SERVER_REF"
+            printf 'BATCHING_SPEED=%q\n' "$BATCHING_SPEED"
+            printf 'QUERY_TUNING=%q\n' "$QUERY_TUNING"
+            printf 'PERSIST_INDEX=%q\n' "$PERSIST_INDEX"
+            printf 'STATE_STORE=%q\n' "$STATE_STORE"
+            printf 'BOOTSTRAP_SIZE=%q\n' "$BOOTSTRAP_SIZE"
+            printf 'TIMEOUT_SECS=%q\n' "$TIMEOUT_SECS"
+            printf 'DRASI_PLUGIN_REGISTRY=%q\n' "$DRASI_PLUGIN_REGISTRY"
+            printf 'DRASI_PLUGIN_TAG=%q\n' "$DRASI_PLUGIN_TAG"
+            printf 'SERVER_TRACING=%q\n' "$SERVER_TRACING"
+            printf 'TRACE_SAMPLE_RATIO=%q\n' "$TRACE_SAMPLE_RATIO"
+            printf 'PERF_PROFILE_ID=%q\n' "$PERF_PROFILE_ID"
+            printf 'SUITE_WORK_DIR=%q\n' "$REMOTE_ROOT/work"
+            printf 'SUITE_ARTIFACTS_DIR=%q\n' "$REMOTE_ROOT/artifacts"
+            printf 'DRASI_SERVER_BIN=%q\n' "$REMOTE_ROOT/bin/drasi-server"
+          } > "$RUNNER_TEMP/test.env"
+
+      - name: Upload test workspace
+        run: |
+          set -euo pipefail
+          scp \
+            -i "$SSH_PRIVATE_KEY" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new \
+            "$RUNNER_TEMP/test-infra.tar.gz" \
+            "$RUNNER_TEMP/test.env" \
+            "$ADMIN_USERNAME@$VM_PUBLIC_IP:/tmp/" >/dev/null 2>&1 || { echo "::error::Workspace transfer failed"; exit 1; }
+
+          ssh \
+            -i "$SSH_PRIVATE_KEY" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new \
+            "$ADMIN_USERNAME@$VM_PUBLIC_IP" \
+            "sudo mkdir -p '$REMOTE_ROOT/workspace' '$REMOTE_ROOT/artifacts' &&
+             sudo chown -R '$ADMIN_USERNAME:$ADMIN_USERNAME' '$REMOTE_ROOT' &&
+             tar -xzf /tmp/test-infra.tar.gz -C '$REMOTE_ROOT/workspace'" >/dev/null 2>&1 || {
+               echo "::error::Remote workspace setup failed"; exit 1;
+             }
+
+      - name: Run test
+        id: benchmark
+        run: |
+          set +e
+          ssh \
+            -i "$SSH_PRIVATE_KEY" \
+            -o BatchMode=yes \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=10 \
+            -o StrictHostKeyChecking=accept-new \
+            "$ADMIN_USERNAME@$VM_PUBLIC_IP" \
+            "bash '$REMOTE_ROOT/workspace/e2e-test-framework/examples/building_comfort/dynamic/run_remote_test.sh' \
+              '$REMOTE_ROOT/workspace' \
+              /tmp/test.env \
+              '$REMOTE_ROOT/artifacts'" >/dev/null 2>&1
+          test_exit_code=$?
+          if [[ "$test_exit_code" == "255" ]]; then
+            echo "::error::SSH transport failed while running the remote test"
+          fi
+          echo "TEST_EXIT_CODE=$test_exit_code" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: Download test artifacts
+        id: download
+        if: always() && env.VM_PUBLIC_IP != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$LOCAL_ARTIFACTS_DIR"
+          # Recursive SFTP does not dereference remote symlinks (unlike scp -r).
+          if ! printf 'get -R "%s/artifacts/." "%s"\n' "$REMOTE_ROOT" "$LOCAL_ARTIFACTS_DIR" | sftp -b - \
+            -i "$SSH_PRIVATE_KEY" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new \
+            "$ADMIN_USERNAME@$VM_PUBLIC_IP" >/dev/null 2>&1; then
+            echo "::warning::Private VM download incomplete; do not stage or share the partial transfer"; exit 1
+          fi
+
+      # Build the durable per-variant summary records for
+      # drasi-project/test-results, mirroring the non-Azure workflow. The remote
+      # suite writes each variant's artifacts to <LOCAL_ARTIFACTS_DIR>/<variant>/
+      # and a suite-results.jsonl with per-variant exit codes.
+      - name: Build result summaries
+        if: always() && steps.download.outcome == 'success'
+        id: summaries
+        continue-on-error: true
+        env:
+          WORKFLOW_FILE: building-comfort-azure.yml
+          RUNNER_LABEL: ${{ env.PERF_PROFILE_ID }}
+        run: |
+          set -euo pipefail
+          summary_dir="$RUNNER_TEMP/public-summary"
+          rm -rf -- "$summary_dir"
+          mkdir -m 700 "$summary_dir"
+          trap 'echo "::warning::Could not build shareable history; inspect the original private benchmark bundle"' ERR
+          results_jsonl="$LOCAL_ARTIFACTS_DIR/suite-results.jsonl"
+
+          for variant in $VARIANTS; do
+            variant_artifacts="$LOCAL_ARTIFACTS_DIR/$variant"
+            if [[ ! -d "$variant_artifacts" ]]; then
+              echo "::warning::no artifacts for variant '$variant'; skipping summary"
+              continue
+            fi
+
+            # Per-variant status from the suite results (exit_code 0 == success).
+            status="failure"
+            if [[ -s "$results_jsonl" ]]; then
+              if ! ok="$(jq -Rr --arg v "$variant" 'fromjson? | objects | select(.variant == $v) | .exit_code == 0' "$results_jsonl" 2>/dev/null | tail -n1)"; then
+                echo "::warning::Could not read suite results for '$variant'; skipping summary"
+                continue
+              fi
+              [[ "$ok" != true ]] || status="success"
+            fi
+
+            tmp="$summary_dir/.$variant.tmp"
+            if python3 .github/scripts/emit_summary.py --shareable-azure \
+              --artifacts "$variant_artifacts" \
+              --scenario building_comfort \
+              --variant "$variant" \
+              --job-status "$status" \
+              --output "$tmp" >/dev/null 2>&1 &&
+              mv -- "$tmp" "$summary_dir/building_comfort__${variant}__${VM_SIZE}.json"; then
+              continue
+            fi
+            rm -f -- "$tmp"
+            echo "::warning::Could not build shareable summary for '$variant'; skipping it"
+          done
+
+      - name: Upload result summary
+        if: always() && steps.summaries.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: summary-building_comfort-azure-${{ matrix.vm_size }}
+          path: ${{ runner.temp }}/public-summary/building_comfort__*__${{ matrix.vm_size }}.json
+          if-no-files-found: warn
+
+      - name: Publish test summary
+        if: always()
+        continue-on-error: true
+        env:
+          SUMMARY_OUTCOME: ${{ steps.summaries.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Building comfort — ${VM_SIZE:-unavailable}"
+            echo
+            echo "| Variant | Status | Determinism | Records | Records/s |"
+            echo "| --- | --- | --- | ---: | ---: |"
+            shopt -s nullglob
+            found=false
+            if [[ "$SUMMARY_OUTCOME" == success ]]; then
+              for f in "$RUNNER_TEMP"/public-summary/building_comfort__*__"${VM_SIZE:-none}".json; do
+                jq -r '"| \(.dimensions.variant) | \(.status) | \(.determinism) | \(.totals.records // "—") | \(.totals.records_per_sec // "—") |"' "$f"
+                found=true
+              done
+            fi
+            if [[ "$found" == false ]]; then echo "No shareable results were collected."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify test result
+        if: always() && env.TEST_EXIT_CODE != ''
+        run: |
+          if [[ "$TEST_EXIT_CODE" != "0" ]]; then
+            echo "The remote test failed with exit code $TEST_EXIT_CODE" >&2
+            echo "For setup/build failures, check build-failure.json in this VM's private bundle if staging is enabled." >&2
+            exit "$TEST_EXIT_CODE"
+          fi
+
+      - name: Delete per-run Azure resources
+        id: cleanup
+        if: always()
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${RESOURCE_PREFIX:-}" ]]; then
+            echo "No per-run resource prefix was created; skipping cleanup"
+            exit 0
+          fi
+
+          az() { command az "$@" 2>/dev/null; }
+          group_exists="$(az group exists --name "$AZURE_RESOURCE_GROUP")" || {
+            echo "::error::Could not verify the test resource group"; exit 1;
+          }
+          if [[ "$group_exists" == "false" ]]; then
+            echo "Resource group $AZURE_RESOURCE_GROUP does not exist; skipping cleanup"
+            exit 0
+          fi
+          [[ "$group_exists" == "true" ]] || { echo "::error::Unexpected resource group response"; exit 1; }
+
+          delete_resource() {
+            local resource_type="$1"
+            local resource_name="$2"
+            local resource_id=""
+
+            for attempt in $(seq 1 3); do
+              if ! resource_id="$(
+                az resource list \
+                  --resource-group "$AZURE_RESOURCE_GROUP" \
+                  --resource-type "$resource_type" \
+                  --query "[?name=='$resource_name'].id | [0]" \
+                  --output tsv
+              )"; then
+                echo "Could not query $resource_type/$resource_name (attempt $attempt/3)" >&2
+              elif [[ -z "$resource_id" ]]; then
+                echo "$resource_type/$resource_name is already absent"
+                return 0
+              else
+                echo "Deleting $resource_type/$resource_name (attempt $attempt/3)"
+                if az resource delete --ids "$resource_id" &&
+                   az resource wait \
+                     --deleted \
+                     --ids "$resource_id" \
+                     --interval 10 \
+                     --timeout 600; then
+                  return 0
+                fi
+                echo "Deletion attempt failed for $resource_type/$resource_name" >&2
+              fi
+
+              (( attempt < 3 )) && sleep 10
+            done
+
+            return 1
+          }
+
+          # Delete in dependency order. The VM may automatically remove its OS
+          # disk and NIC, so subsequent calls tolerate already-absent resources.
+          delete_resource Microsoft.Compute/virtualMachines "$VM_NAME" || true
+          delete_resource Microsoft.Network/networkInterfaces "$NIC_NAME" || true
+          delete_resource Microsoft.Compute/disks "${RESOURCE_PREFIX}-osdisk" || true
+          delete_resource Microsoft.Network/publicIPAddresses "$PUBLIC_IP_NAME" || true
+          delete_resource Microsoft.Network/virtualNetworks "$VNET_NAME" || true
+          delete_resource Microsoft.Network/networkSecurityGroups "$NSG_NAME" || true
+
+          if az deployment group show \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$DEPLOYMENT_NAME" \
+            --output none 2>/dev/null; then
+            if ! az deployment group delete \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$DEPLOYMENT_NAME"; then
+              echo "Could not delete deployment record $DEPLOYMENT_NAME; continuing verification" >&2
+            fi
+          else
+            echo "Deployment record $DEPLOYMENT_NAME is already absent"
+          fi
+
+          remaining_resources=""
+          for attempt in $(seq 1 30); do
+            if ! remaining_resources="$(
+              az resource list \
+                --resource-group "$AZURE_RESOURCE_GROUP" \
+                --query "[?starts_with(name, '$RESOURCE_PREFIX')].id" \
+                --output tsv
+            )"; then
+              if (( attempt == 30 )); then
+                echo "Could not verify Azure resource cleanup after 30 attempts" >&2
+                exit 1
+              fi
+              echo "Could not query Azure resource inventory ($attempt/30); retrying"
+              sleep 10
+              continue
+            fi
+            [[ -z "$remaining_resources" ]] && break
+
+            if (( attempt == 30 )); then
+              echo "Per-run Azure resources remain after cleanup; inspect the test resource group" >&2
+              exit 1
+            fi
+
+            echo "Waiting for Azure resource inventory to reflect deletion ($attempt/30)"
+            sleep 10
+          done
+
+          echo "Deleted and verified all Azure resources for $RESOURCE_PREFIX"
+
+      - name: Check private staging
+        if: always() && github.repository == 'drasi-project/test-infra' && github.ref_type == 'branch'
+        id: gate
+        continue-on-error: true
+        env:
+          SCHEDULE_GATE: ${{ vars.KUSTO_PUBLISH_SCHEDULED }}
+          ACCOUNT: ${{ vars.KUSTO_STAGE_ACCOUNT }}
+          CLIENT: ${{ vars.KUSTO_STAGE_CLIENT_ID }}
+          TENANT: ${{ vars.KUSTO_STAGE_TENANT_ID }}
+          CLEANUP: ${{ steps.cleanup.outcome }}
+          LABELS: ${{ steps.labels.outcome }}
+          BENCHMARK: ${{ steps.benchmark.outcome }}
+          DOWNLOAD: ${{ steps.download.outcome }}
+        run: |
+          set -euo pipefail
+          # Actions expression string comparisons ignore case; the release gate must not.
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && ! ( "$GITHUB_EVENT_NAME" == schedule && "$SCHEDULE_GATE" == true ) ]]; then
+            exit 0
+          fi
+          if [[ -z "$ACCOUNT$CLIENT$TENANT" ]]; then
+            echo "::notice::Private staging is not configured; no raw data will be uploaded"
+            exit 0
+          fi
+          [[ -n "$ACCOUNT" && -n "$CLIENT" && -n "$TENANT" ]] || {
+            echo "::warning::Set all three KUSTO_STAGE repository variables"; exit 1;
+          }
+          [[ "$CLEANUP" == success ]] || { echo "::warning::Staging withheld: verify VM cleanup"; exit 1; }
+          [[ "$LABELS" == success ]] || { echo "::warning::No trusted workflow labels; inspect input resolution"; exit 1; }
+          if [[ "$BENCHMARK" != skipped && "$DOWNLOAD" != success ]]; then
+            echo "::warning::Staging withheld: VM collection was incomplete; inspect the benchmark and retry"; exit 1
+          fi
+          echo "stage=true" >> "$GITHUB_OUTPUT"
+
+      - name: Log in as the private stager
+        id: stage_login
+        if: always() && steps.gate.outputs.stage == 'true'
+        continue-on-error: true
+        uses: azure/login@v3
+        env:
+          AZURE_CORE_OUTPUT: none
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/kusto-stage-azure
+        with:
+          client-id: ${{ vars.KUSTO_STAGE_CLIENT_ID }}
+          tenant-id: ${{ vars.KUSTO_STAGE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Stage private publisher inputs
+        if: always() && steps.stage_login.outcome == 'success'
+        continue-on-error: true
+        env:
+          KUSTO_STAGE_ACCOUNT: ${{ vars.KUSTO_STAGE_ACCOUNT }}
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/kusto-stage-azure
+          BENCHMARK: ${{ steps.benchmark.outcome }}
+        run: |
+          set -euo pipefail
+          umask 077
+          source_dir="$LOCAL_ARTIFACTS_DIR"
+          if [[ "$BENCHMARK" == skipped ]]; then
+            # Nothing ran on the VM. Trust only controller labels to produce not_run rows.
+            source_dir="$RUNNER_TEMP/not-run"
+            mkdir "$source_dir"
+          fi
+          python3 e2e-test-framework/examples/kusto_publish/handoff.py stage "$source_dir" "$RUNNER_TEMP/workflow-labels.json"

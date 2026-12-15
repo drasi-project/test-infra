@@ -1,0 +1,138 @@
+# Separate hosted controller: no publisher credentials on the VM and no effect on measurements.
+# The kusto environment gives OIDC a stable subject across explicitly allowed, protected branches.
+# Reporting errors are visible but never fail the benchmark caller.
+name: Publish private Kusto results
+
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: Original benchmark run ID; omit or pass 0 to publish the caller's run.
+        type: number
+        default: 0
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Original numeric building-comfort benchmark run ID.
+        type: string
+        required: true
+
+jobs:
+  resolve:
+    if: >-
+      github.repository == 'drasi-project/test-infra' && github.ref_type == 'branch' &&
+      vars.KUSTO_STAGE_ACCOUNT != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && vars.KUSTO_PUBLISH_SCHEDULED == 'true'))
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      run_id: ${{ steps.validate.outputs.run_id }}
+    steps:
+      - name: Validate original run before approval
+        id: validate
+        env:
+          SCHEDULE_GATE: ${{ vars.KUSTO_PUBLISH_SCHEDULED }}
+          # Calls inherit the caller's workflow_ref. Short-circuit a direct dispatch
+          # before reading inputs.run_id so its free text never enters the step environment.
+          REQUESTED_RUN: >-
+            ${{ startsWith(github.workflow_ref, format('{0}/.github/workflows/publish-kusto.yml@', github.repository))
+                && 'dispatch' || inputs.run_id }}
+        shell: python
+        run: |
+          import json, os, re, sys
+
+          env = os.environ
+          if env["GITHUB_EVENT_NAME"] == "schedule" and env["SCHEDULE_GATE"] != "true":
+              sys.exit(0)  # Actions expression string comparisons ignore case.
+          requested = env["REQUESTED_RUN"]
+          run = env["GITHUB_RUN_ID"] if requested == "0" else requested
+          if requested == "dispatch":
+              with open(env["GITHUB_EVENT_PATH"]) as event:
+                  run = json.load(event).get("inputs", {}).get("run_id")
+          if not isinstance(run, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", run):
+              print("::warning::Supply a positive decimal original benchmark run ID, not a path or URL")
+              sys.exit(1)
+          if requested not in ("dispatch", "0") and int(run) >= 2**53:
+              print("::warning::Use a direct replay dispatch for IDs outside the exact numeric input range")
+              sys.exit(1)
+          with open(env["GITHUB_OUTPUT"], "a") as out:
+              print(f"run_id={run}", file=out)
+
+  publish:
+    needs: resolve
+    if: needs.resolve.outputs.run_id != ''
+    runs-on: ubuntu-latest
+    environment: kusto
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    concurrency:
+      group: kusto-original-run-${{ needs.resolve.outputs.run_id }}
+      cancel-in-progress: false
+    steps:
+      - name: Check publisher config
+        id: check
+        env:
+          CLUSTER: ${{ vars.KUSTO_CLUSTER_URI }}
+          DATABASE: ${{ vars.KUSTO_DATABASE }}
+          ACCOUNT: ${{ vars.KUSTO_STAGE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLUSTER" ]]; then
+            echo "::notice::KUSTO_CLUSTER_URI is not set; skipping Kusto publishing"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ -n "$DATABASE" && "$ACCOUNT" =~ ^[a-z0-9]{3,24}$ ]] || {
+            echo "::warning::Configure KUSTO_DATABASE in kusto and KUSTO_STAGE_ACCOUNT in repository variables"; exit 1;
+          }
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          python-version: '3.12'
+      - name: Install publisher dependencies
+        if: steps.check.outputs.enabled == 'true'
+        run: |
+          python -m pip install -r e2e-test-framework/examples/kusto_publish/requirements.txt >/dev/null 2>&1 || {
+            echo "::warning::Could not install pinned Kusto publisher dependencies"; exit 1;
+          }
+      - name: Log in as the private publisher
+        if: steps.check.outputs.enabled == 'true'
+        uses: azure/login@v3
+        env:
+          AZURE_CORE_OUTPUT: none
+        with:
+          client-id: ${{ secrets.KUSTO_CLIENT_ID }}
+          tenant-id: ${{ secrets.KUSTO_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Restore original private bundles
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          ORIGINAL_RUN: ${{ needs.resolve.outputs.run_id }}
+          KUSTO_STAGE_ACCOUNT: ${{ vars.KUSTO_STAGE_ACCOUNT }}
+        run: |
+          umask 077
+          python e2e-test-framework/examples/kusto_publish/handoff.py download "$ORIGINAL_RUN" "$RUNNER_TEMP/artifacts"
+      - name: Publish and verify
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          CLUSTER: ${{ vars.KUSTO_CLUSTER_URI }}
+          DATABASE: ${{ vars.KUSTO_DATABASE }}
+        run: |
+          umask 077
+          python e2e-test-framework/examples/kusto_publish/publish.py \
+            --artifacts "$RUNNER_TEMP/artifacts" --cluster "$CLUSTER" --database "$DATABASE" 2>/dev/null || {
+              echo "::warning::Kusto publishing failed; check the validated row counts, database grants and ingestion queue before replay"; exit 1;
+            }

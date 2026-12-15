@@ -438,6 +438,13 @@ write_step_summary() {
 }
 
 patch_configs
+# The embedded instance runs its fixed configuration, not the server dispatch presets.
+jq '(.data_store.test_repos[].local_tests[]) as $test | {
+    test_config: "ci/drasi_lib/config.json",
+    queries: [$test.drasi_lib_instances[].config.queries[].name],
+    expected_reaction_ids: [$test.reactions[].test_reaction_id],
+    model: ($test.sources[].model_data_generator | {building_count, floor_count, room_count, change_count})
+}' "$TEST_CFG_CI" > "$ARTIFACTS_DIR/effective-config.json"
 start_test_service
 
 poll_rc=0

@@ -1,0 +1,131 @@
+.create-merge table Runs (
+    RunKey:string, RunId:string, RunAttempt:int, Workflow:string, Trigger:string, Branch:string,
+    TestInfraSha:string, RunUrl:string, Scenario:string, Variant:string, Target:string, Transport:string,
+    Status:string, ExitCode:int, Determinism:string, StartedAt:datetime, FinishedAt:datetime,
+    VmSize:string, PerfProfile:string, Region:string, OsDiskType:string, OsDiskSizeGb:int,
+    CpuModel:string, CpuCount:int, MemTotalKb:long, ServerVersion:string, ServerSha:string,
+    ServerRef:string, CoreSha:string, PluginManifest:dynamic, Config:dynamic, TelemetryProfile:string,
+    Tracing:bool, TraceSampleRatio:real, SpansReceived:long, SpansDropped:long,
+    WindowStart:datetime, WindowEnd:datetime, WindowSeconds:real, WindowApproximate:bool,
+    TotalRecords:long, TotalRecordsPerSec:real, SchemaVersion:int, PublishedAt:datetime
+)
+
+.create-merge table ReactionResults (
+    RunKey:string, ReactionId:string, Phase:string, Status:string, Records:long,
+    DurationS:real, RecordsPerSec:real, StartTime:datetime, EndTime:datetime, Determinism:string,
+    Sha256:string, ErrorMessage:string
+)
+
+.create-merge table RunMetrics (
+    RunKey:string, Section:string, Metric:string, Labels:dynamic, Names:dynamic, Stat:string,
+    Value:real, Capped:bool
+)
+
+.create-merge table MetricSamples (
+    RunKey:string, Timestamp:datetime, ProcessStart:datetime, Metric:string, Type:string,
+    Labels:dynamic, Value:real
+)
+
+.create-merge table HistogramSamples (
+    RunKey:string, Timestamp:datetime, ProcessStart:datetime, Metric:string,
+    Labels:dynamic, Count:real, Sum:real, Buckets:dynamic
+)
+
+.create-merge table Scrapes (
+    RunKey:string, Timestamp:datetime, Ok:bool, Status:int, Error:string, DurationMs:real
+)
+
+.create-merge table RunEvents (
+    RunKey:string, Timestamp:datetime, Event:string, Details:dynamic
+)
+
+.create-merge table Spans (
+    RunKey:string, TraceId:string, SpanId:string, ParentSpanId:string, Name:string, Kind:string,
+    StartTime:datetime, EndTime:datetime, DurationMs:real, StatusCode:string, StatusMessage:string,
+    ComponentId:string, ComponentKind:string, ComponentName:string, ScopeName:string,
+    Attributes:dynamic, Resource:dynamic
+)
+
+.alter table Runs policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table ReactionResults policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table RunMetrics policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table MetricSamples policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table HistogramSamples policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table Scrapes policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table RunEvents policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table Spans policy ingestionbatching @'{"MaximumBatchingTimeSpan":"00:00:30","MaximumNumberOfItems":500,"MaximumRawDataSizeMB":1024}'
+
+.alter table MetricSamples policy caching hot = 90d
+
+.alter table HistogramSamples policy caching hot = 90d
+
+.alter table Scrapes policy caching hot = 90d
+
+.alter table RunEvents policy caching hot = 90d
+
+.alter table Spans policy caching hot = 90d
+
+.create-or-alter function with (folder="perf") LatestRuns() {
+    Runs
+    | summarize arg_max(RunAttempt, *) by RunId, VmSize, Variant
+}
+
+.create-or-alter function with (folder="perf") TrendRuns() {
+    LatestRuns()
+    | where Trigger == "schedule" and Tracing != true and Status != "not_run"
+    | where isnotnull(TotalRecordsPerSec)
+    | where array_length(Config.expected_reaction_ids) > 0
+    | join kind=inner (
+        ReactionResults
+        | where Phase == "total"
+        | summarize Observed=make_set(ReactionId), MissingRate=countif(isnull(RecordsPerSec)) by RunKey
+      ) on RunKey
+    | where MissingRate == 0 and array_length(Observed) == array_length(Config.expected_reaction_ids)
+        and array_length(set_difference(Config.expected_reaction_ids, Observed)) == 0
+    | project-away RunKey1, Observed, MissingRate
+}
+
+.create-or-alter function with (folder="perf") ThroughputTrend() {
+    TrendRuns()
+    | join kind=inner (ReactionResults | where Phase == "total") on RunKey
+    | project RunKey, StartedAt, VmSize, Variant, Config, TestInfraSha, ServerVersion, ServerSha, CoreSha,
+              ReactionId, RecordsPerSec, Records, DurationS
+}
+
+.create-or-alter function with (folder="perf") ResourceTrend() {
+    TrendRuns()
+    | join kind=inner (RunMetrics | where Section == "process") on RunKey
+    | project RunKey, StartedAt, VmSize, Variant, Config, TestInfraSha, ServerVersion, ServerSha, CoreSha, Stat, Value
+}
+
+.create-or-alter function with (folder="perf") LatencyTrend() {
+    TrendRuns()
+    | join kind=inner (RunMetrics | where Section == "histogram" and Stat in ("p50", "p90", "p99")) on RunKey
+    | project RunKey, StartedAt, VmSize, Variant, Config, TestInfraSha, ServerVersion, ServerSha, CoreSha,
+              Metric, Labels, Operation=tostring(Labels.operation), Phase=tostring(Labels.phase), Names, Stat, Value, Capped
+}
+
+.create-or-alter function with (folder="perf") RunTimeline(runKey: string) {
+    union
+        (MetricSamples
+         | where RunKey == runKey
+         | project Timestamp, Kind = "sample", Metric, Labels, Value, Event = "", Details = dynamic(null)),
+        (RunEvents
+         | where RunKey == runKey
+         | project Timestamp, Kind = "event", Metric = "", Labels = dynamic(null), Value = real(null), Event, Details)
+    | order by Timestamp asc
+}
+
+.create-or-alter function with (folder="perf") SpanBreakdown(runKey: string) {
+    Spans
+    | where RunKey == runKey
+    | summarize Spans = count(), P50Ms = percentile(DurationMs, 50),
+                P90Ms = percentile(DurationMs, 90), P99Ms = percentile(DurationMs, 99) by Name, ComponentName
+}

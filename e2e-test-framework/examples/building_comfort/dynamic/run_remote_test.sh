@@ -39,6 +39,35 @@ for variant in "${variant_list[@]}"; do
     fi
 done
 
+mkdir -p "$ARTIFACTS_DIR" "$SUITE_WORK_DIR"
+rm -f -- "$ARTIFACTS_DIR/build-failure.json"
+build_phase=dependencies
+build_tool=apt-get
+rust_error_code=""
+record_build_failure() {
+    (( $1 != 0 )) || return 0
+    umask 077
+    {
+        printf '{"phase":"%s","tool":"%s","exit_code":%d' "$build_phase" "$build_tool" "$1"
+        if [[ "$build_tool" == cargo && "$rust_error_code" =~ ^E[0-9]{4}$ ]]; then
+            printf ',"rust_error_code":"%s"' "$rust_error_code"
+        fi
+        printf '}\n'
+    } > "$ARTIFACTS_DIR/build-failure.json"
+}
+trap 'rc=$?; record_build_failure "$rc" || :; exit "$rc"' EXIT
+
+cargo_build() {
+    local dir="$1"
+    shift
+    # Drain both streams (pipefail preserves cargo's status). No paths, messages
+    # or build-script output leave the compiler; keep just the first Rust code.
+    rust_error_code="$(
+        (cd "$dir" && CARGO_TERM_COLOR=never cargo build "$@") 2>&1 |
+            LC_ALL=C awk '!seen && /^error\[E[0-9][0-9][0-9][0-9]\]:/ {print substr($0,7,5); seen=1}'
+    )"
+}
+
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
     ca-certificates curl git jq build-essential pkg-config libssl-dev libjq-dev libonig-dev \
@@ -48,6 +77,7 @@ sudo apt-get install -y --no-install-recommends \
 # which pulls in jq-sys; jq-sys links against the system libjq. Export
 # JQ_LIB_DIR now, before ANY cargo build (drasi-server source build and the
 # test-service build both need it), mirroring e2e-building-comfort.yml.
+build_tool=libjq
 libjq_so="$(find /usr/lib -name 'libjq.so' -print -quit)"
 [[ -n "$libjq_so" ]] || {
     echo "libjq.so not found under /usr/lib; is libjq-dev installed?" >&2
@@ -56,6 +86,8 @@ libjq_so="$(find /usr/lib -name 'libjq.so' -print -quit)"
 export JQ_LIB_DIR
 JQ_LIB_DIR="$(dirname "$libjq_so")"
 
+build_phase=toolchain
+build_tool=rustup
 if ! command -v rustup >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 --fail --show-error --silent \
         https://sh.rustup.rs |
@@ -65,7 +97,8 @@ fi
 source "$HOME/.cargo/env"
 rustup toolchain install 1.88.0 --profile minimal
 
-mkdir -p "$ARTIFACTS_DIR" "$SUITE_WORK_DIR"
+build_phase=setup
+build_tool=metadata
 if [[ "$needs_drasi_server" == "true" ]]; then
     : "${DRASI_SERVER_BIN:?DRASI_SERVER_BIN is required for server-based variants}"
     mkdir -p "$(dirname "$DRASI_SERVER_BIN")"
@@ -105,6 +138,8 @@ build_drasi_server_from_source() {
     local repo_url="https://github.com/${DRASI_REPO}.git"
     local src_dir="$SUITE_WORK_DIR/drasi-server-src"
 
+    build_phase=server_checkout
+    build_tool=git
     rm -rf "$src_dir"
     if [[ -n "$ref" ]]; then
         echo "Building drasi-server from source: repo=$DRASI_REPO ref=$ref"
@@ -127,11 +162,15 @@ build_drasi_server_from_source() {
 
     # The clone carries its own rust-toolchain.toml, so rustup auto-fetches the
     # toolchain drasi-server pins when cargo runs inside $src_dir.
-    if ! ( cd "$src_dir" && cargo build --release --bin drasi-server ); then
+    build_phase=server_build
+    build_tool=cargo
+    if ! cargo_build "$src_dir" --release --bin drasi-server; then
         echo "cargo build --bin drasi-server failed; retrying default release build"
-        ( cd "$src_dir" && cargo build --release )
+        cargo_build "$src_dir" --release
     fi
 
+    build_phase=server_install
+    build_tool=install
     local built_bin="$src_dir/target/release/drasi-server"
     if [[ ! -x "$built_bin" ]]; then
         built_bin="$(find "$src_dir/target/release" -maxdepth 1 -type f -name 'drasi-server*' -perm -u+x 2>/dev/null | head -n1)"
@@ -147,6 +186,8 @@ build_drasi_server_from_source() {
 }
 
 download_drasi_server_release() {
+    build_phase=server_release
+    build_tool=curl
     local tag="$DRASI_SERVER_VERSION"
     if [[ -z "$tag" ]]; then
         tag="$(curl -fsSL "https://api.github.com/repos/${DRASI_REPO}/releases/latest" | jq -r '.tag_name')"
@@ -164,19 +205,23 @@ download_drasi_server_release() {
     chmod +x "$DRASI_SERVER_BIN"
 }
 
+unset DRASI_SERVER_DIR
 if [[ "$needs_drasi_server" == "true" ]]; then
     # Naming a repo and/or a ref selects the source build ("test this code");
     # otherwise download the release binary (default, comparable time series).
     if [[ -n "$DRASI_SERVER_REF" || -n "$DRASI_REPO_EXPLICIT" ]]; then
         build_drasi_server_from_source
+        export DRASI_SERVER_DIR="$SUITE_WORK_DIR/drasi-server-src"
     else
         download_drasi_server_release
     fi
 fi
 
-cd "$WORKSPACE/e2e-test-framework"
-cargo build --release --locked --manifest-path test-service/Cargo.toml
+build_phase=test_service_build
+build_tool=cargo
+cargo_build "$WORKSPACE/e2e-test-framework" --release --locked --manifest-path test-service/Cargo.toml
 export TEST_SERVICE_BIN="$WORKSPACE/e2e-test-framework/target/release/test-service"
 
+trap - EXIT
 cd "$WORKSPACE"
 bash e2e-test-framework/examples/building_comfort/dynamic/run_test_suite.sh

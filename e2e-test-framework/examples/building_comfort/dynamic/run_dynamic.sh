@@ -1350,7 +1350,7 @@ start_server_metrics() {
         --config "batching_speed=$BATCHING_SPEED" \
         --config "query_tuning=$QUERY_TUNING" \
         --config "bootstrap_size=$BOOTSTRAP_SIZE" \
-        --config "queries=$SELECTED_QUERIES" \
+        --config "queries=$TEST_REACTION_IDS" \
         --config "outbox_capacity=${OUTBOX_CAPACITY:-}" \
         --config "plugin_tag=$DRASI_PLUGIN_TAG" \
         --config "tracing=$ST_TRACING" \
@@ -2209,6 +2209,10 @@ resolve_bootstrap_preset
 clamp_batch_for_bootstrap
 patch_configs
 patch_bootstrap_preset
+# Keep the resolved snapshot set even when telemetry is off or server startup fails.
+jq -cn --arg ids "$TEST_REACTION_IDS" \
+    '($ids | split(" ")) as $ids | {queries: $ids, expected_reaction_ids: $ids}' \
+    > "$ARTIFACTS_DIR/effective-config.json"
 if [[ -n "${RECOVERY_GOLDEN_DIR:-}" ]]; then
     [[ "$LOG_JSONL" == "1" ]] || { log "ERROR: golden comparison requires LOG_JSONL=1"; exit 1; }
     bash "$REPO_ROOT/e2e-test-framework/examples/recovery_comparison/configure_golden.sh" \

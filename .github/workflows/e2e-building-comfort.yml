@@ -227,12 +227,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev \
             libjq-dev libonig-dev libprotobuf-dev protobuf-compiler cmake clang libclang-dev
+          jq_lib_dir="/usr/lib/$(gcc -dumpmachine)"
+          [[ -f "$jq_lib_dir/libjq.so" ]] || { echo "::error::Missing $jq_lib_dir/libjq.so"; exit 1; }
+          echo "JQ_LIB_DIR=$jq_lib_dir" >> "$GITHUB_ENV"
       - name: Build test service
         working-directory: ${{ env.BENCHMARK_ROOT }}/e2e-test-framework
-        run: |
-          JQ_LIB_DIR="/usr/lib/$(gcc -dumpmachine)"
-          export JQ_LIB_DIR
-          cargo build --release --locked --manifest-path test-service/Cargo.toml
+        run: cargo build --release --locked --manifest-path test-service/Cargo.toml
       - name: Build selected server
         if: inputs.drasi_server_ref != ''
         working-directory: drasi-server

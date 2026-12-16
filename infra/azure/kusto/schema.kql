@@ -13,7 +13,7 @@
 .create-merge table ReactionResults (
     RunKey:string, ReactionId:string, Phase:string, Status:string, Records:long,
     DurationS:real, RecordsPerSec:real, StartTime:datetime, EndTime:datetime, Determinism:string,
-    Sha256:string, ErrorMessage:string
+    Sha256:string, ErrorMessage:string, SourceChanges:long, SourceStartTime:datetime, ChangesPerSec:real
 )
 
 .create-merge table RunMetrics (
@@ -80,12 +80,11 @@
 .create-or-alter function with (folder="perf") TrendRuns() {
     LatestRuns()
     | where Trigger == "schedule" and Tracing != true and Status != "not_run"
-    | where isnotnull(TotalRecordsPerSec)
     | where array_length(Config.expected_reaction_ids) > 0
     | join kind=inner (
         ReactionResults
         | where Phase == "total"
-        | summarize Observed=make_set(ReactionId), MissingRate=countif(isnull(RecordsPerSec)) by RunKey
+        | summarize Observed=make_set(ReactionId), MissingRate=countif(isnull(ChangesPerSec)) by RunKey
       ) on RunKey
     | where MissingRate == 0 and array_length(Observed) == array_length(Config.expected_reaction_ids)
         and array_length(set_difference(Config.expected_reaction_ids, Observed)) == 0
@@ -96,7 +95,7 @@
     TrendRuns()
     | join kind=inner (ReactionResults | where Phase == "total") on RunKey
     | project RunKey, StartedAt, VmSize, Variant, Config, TestInfraSha, ServerVersion, ServerSha, CoreSha,
-              ReactionId, RecordsPerSec, Records, DurationS
+              ReactionId, SourceChanges, ChangesPerSec, RecordsPerSec, Records, DurationS
 }
 
 .create-or-alter function with (folder="perf") ResourceTrend() {

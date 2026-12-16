@@ -11,8 +11,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import convert
-from fixtures import QUERY, START, write_artifact, write_json
-from tables import TABLES
+from fixtures import QUERY, START, write_artifact, write_json, write_source_summary
+from tables import TABLES, iso_nanos
 
 
 SERVER = "123.1.Standard_D4s_v6.http_standard"
@@ -42,7 +42,7 @@ class ConvertTest(unittest.TestCase):
         self.assertEqual((run["Status"], run["ExitCode"], run["Target"], run["Transport"]),
                          ("success", 0, "drasi_server", "http"))
         self.assertEqual((run["CpuCount"], run["TotalRecords"], run["TotalRecordsPerSec"], run["Determinism"]),
-                         (4, 100, 10.0, "pass"))
+                         (4, 100, None, "pass"))
         self.assertEqual(run["Trigger"], "workflow_dispatch")
         self.assertIs(run["Tracing"], False)
         self.assertIsNone(run["SpansReceived"])
@@ -85,7 +85,7 @@ class ConvertTest(unittest.TestCase):
                 self.assertEqual((run["TotalRecords"], public.get("totals", {}).get("records")), (want, want))
                 rate = 10 if want else None
                 self.assertEqual((run["TotalRecordsPerSec"], public.get("totals", {}).get("records_per_sec")),
-                                 (rate, rate))
+                                 (None, rate))
                 self.assertEqual(public_summary(folder, shareable=False).get("totals"), public.get("totals"))
                 if want:
                     self.assertEqual(run["Config"]["queries"], [QUERY])
@@ -110,7 +110,7 @@ class ConvertTest(unittest.TestCase):
             "status": "Stopped", "logger_results": [{"logger_name": "PerformanceMetrics",
             "summary": {"record_count": 40, "start_time_ns": START, "end_time_ns": START + 10_000_000_000}}]}})
         run, = convert.convert_artifact(art, "t")["Runs"]
-        self.assertEqual((run["TotalRecords"], run["TotalRecordsPerSec"]), (140, 14))
+        self.assertEqual((run["TotalRecords"], run["TotalRecordsPerSec"]), (140, None))
         self.assertEqual(public_summary(folder)["totals"]["records_per_sec"], 14)
 
     def test_error_response_instead_of_observer_cannot_validate_a_cached_sibling(self):
@@ -138,7 +138,7 @@ class ConvertTest(unittest.TestCase):
         write_json(path, {**json.loads(path.read_text()), "scenario": "stock_market", "queries": ["join"]})
         (art / variant / "effective-config.json").unlink()
         run, = convert.convert_artifact(art, "t")["Runs"]
-        self.assertEqual((run["Config"]["queries"], run["TotalRecordsPerSec"]), (["join"], 10))
+        self.assertEqual((run["Config"]["queries"], run["TotalRecordsPerSec"]), (["join"], None))
 
     def test_phase_rows(self):
         art = write_artifact(self.tmp)
@@ -434,7 +434,7 @@ class ConvertTest(unittest.TestCase):
                 totals = public_summary(folder)["totals"]
                 run, = convert.convert_artifact(art, "t")["Runs"]
                 self.assertEqual(run["TotalRecords"], count)
-                self.assertEqual(run["TotalRecordsPerSec"], 0.0 if count == 0 else None)
+                self.assertIsNone(run["TotalRecordsPerSec"])
                 self.assertEqual(totals, {"duration_s": 10.0, **({"records": 0, "records_per_sec": 0.0}
                                                                  if count == 0 else {})})
 
@@ -465,7 +465,7 @@ class ConvertTest(unittest.TestCase):
                     expected.update(duration_s=12, records_per_sec=rate)
                 self.assertEqual(public_summary(folder)["totals"], expected)
                 run, = convert.convert_artifact(art, "t")["Runs"]
-                self.assertEqual((run["TotalRecords"], run["TotalRecordsPerSec"]), (150, rate))
+                self.assertEqual((run["TotalRecords"], run["TotalRecordsPerSec"]), (150, None))
 
     def test_empty_measured_interval_has_zero_duration_but_no_wall_clock_rate(self):
         art = write_artifact(self.tmp, variants=("http_standard",))
@@ -487,7 +487,7 @@ class ConvertTest(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as warnings:
             run, = convert.convert_artifact(art, "t")["Runs"]
         self.assertIn("meta.json", warnings.getvalue())
-        self.assertEqual(run["TotalRecordsPerSec"], 10.0)
+        self.assertIsNone(run["TotalRecordsPerSec"])
 
     def test_version_banner_stops_reading_at_the_first_match(self):
         folder = write_artifact(self.tmp) / "http_standard"
@@ -614,3 +614,46 @@ class ConvertTest(unittest.TestCase):
             self.assertTrue(items, table)
             for row in items:
                 self.assertLessEqual(set(row), allowed, table)
+
+    def test_per_query_rate_uses_the_source_summary(self):
+        art = write_artifact(self.tmp)  # drasi_lib + http_standard; reaction EndTime = START + 10 s
+        for variant in ("drasi_lib", "http_standard"):
+            for cache in ("test_data_cache", "test_data_cache/test_runs/repo.test.run"):  # identical copies
+                write_source_summary(art / variant, start_ns=START - 500_000_000,
+                                     end_ns=START + 9_500_000_000, cache=cache)
+        rows = convert.convert_artifact(art, "t")
+        for key in (SERVER, LIB):
+            with self.subTest(key=key):
+                total = next(r for r in rows["ReactionResults"]
+                             if r["RunKey"] == key and r["ReactionId"] == QUERY and r["Phase"] == "total")
+                self.assertEqual((total["SourceChanges"], total["SourceStartTime"], total["ChangesPerSec"]),
+                                 (1050, iso_nanos(START - 500_000_000), 100.0))
+                self.assertEqual(total["RecordsPerSec"], 10.0)
+                for phase in (r for r in rows["ReactionResults"] if r["RunKey"] == key and r["Phase"] != "total"):
+                    self.assertEqual((phase["SourceChanges"], phase["SourceStartTime"], phase["ChangesPerSec"]),
+                                     (None, None, None))
+        run = by_key(rows["Runs"], SERVER)
+        self.assertEqual((run["TotalRecordsPerSec"], run["SchemaVersion"]), (None, 2))
+        self.assertEqual(public_summary(art / "http_standard")["totals"]["records_per_sec"], 10.0)  # public unchanged
+
+    def test_per_query_rate_needs_one_current_source_summary(self):
+        ok = dict(start_ns=START - 500_000_000, end_ns=START + 9_500_000_000)
+        cases = {
+            "none": [],
+            "stale": [dict(start_ns=START - 3_600 * 10**9, end_ns=START - 3_590 * 10**9)],
+            "other run": [dict(ok, run_id="repo.test.other")],
+            "two sources": [ok, dict(ok, source="weather-db")],
+            "malformed": [dict(ok, events="1060")],
+            "skipped > events": [dict(ok, events=5, skipped=10)],
+            "end before source start": [dict(start_ns=START + 11 * 10**9, end_ns=START + 11_500_000_000)],
+        }
+        for i, (name, summaries) in enumerate(cases.items()):
+            with self.subTest(name):
+                art = write_artifact(self.tmp.parent / f"case{i}", variants=("http_standard",))
+                for kw in summaries:
+                    write_source_summary(art / "http_standard", **kw)
+                rows = convert.convert_artifact(art, "t")
+                total = next(r for r in rows["ReactionResults"] if r["Phase"] == "total")
+                self.assertEqual((total["SourceChanges"], total["SourceStartTime"], total["ChangesPerSec"]),
+                                 (None, None, None))
+                self.assertEqual(len(rows["Runs"]), 1)

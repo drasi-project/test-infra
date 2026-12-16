@@ -238,6 +238,43 @@ def find_perf_metrics(artifacts, *, states=None, variant=None, suite=None):
     return metrics
 
 
+def find_source_summary(artifacts, run_ids, *, variant, suite):
+    """The test service's own source summary for this run, or None when unknown.
+
+    Used only for Kusto's per-query rate. Like a cached performance file, a summary needs
+    positive evidence that it belongs to this run: a matching test run id and timestamps
+    inside the run bounds. Exactly one distinct summary must remain; several mean the
+    source-to-query mapping would be a guess.
+    """
+    bounds = None
+    accepted = set()
+    for pattern in ("test_data_cache/sources/*/test_run_summary.json",
+                    "test_data_cache/test_runs/*/sources/*/test_run_summary.json"):
+        for path in artifacts.glob(pattern):
+            try:
+                payload = read_json(path)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            start, end = payload.get("actual_start_time_ns"), payload.get("actual_end_time_ns")
+            events, skipped = payload.get("num_source_change_events"), payload.get("num_skipped_source_events")
+            source_id = payload.get("test_run_source_id")
+            if not (all(type(v) is int for v in (start, end, events, skipped)) and isinstance(source_id, str)
+                    and 0 < start <= end and 0 <= skipped <= events):
+                continue
+            if run_ids and source_id.rpartition(".")[0] not in run_ids:
+                continue
+            if bounds is None:
+                bounds = _run_bounds(artifacts, variant, suite)
+            if _in_run({"start_time_ns": start, "end_time_ns": end}, bounds):
+                accepted.add((source_id, events - skipped, start, end))
+    if len(accepted) != 1:
+        return None
+    (_, changes, start, _), = accepted
+    return {"changes": changes, "start_time_ns": start}
+
+
 def find_determinism(artifacts, *, states=None):
     """Return root verdicts, or None if no attributable verdict was written."""
     # Cached verdicts have no observation time; ids and even hashes repeat across runs.

@@ -79,6 +79,10 @@ class KustoSink:
         rows = self._query(f"union withsource=T {tables} | where RunKey == '{_key(run_key)}' | distinct T")
         return {_table(row["T"]) for row in rows}
 
+    def columns(self, table: str) -> dict[str, str]:
+        rows = self._query(f"{_table(table)} | getschema | project ColumnName, ColumnType")
+        return {row["ColumnName"]: row["ColumnType"] for row in rows}
+
     def counts(self, table: str, run_keys: list[str]) -> dict[str, int]:
         return self.counts_with_timeout(table, run_keys, None)
 
@@ -212,6 +216,18 @@ def _mismatch(table, key, wanted, found):
     return f"{table} {key}: expected {wanted} rows, found {found}"
 
 
+def _check_schema(sink):
+    """MULTIJSON ingestion silently drops properties a table lacks, so compare live columns first."""
+    for table, columns in TABLES.items():
+        with _service_call(f"{table} schema query"):
+            found = sink.columns(table)
+        if not isinstance(found, dict):
+            raise PublishError(f"{table} schema query returned invalid columns")
+        if bad := [name for name, kind in columns if found.get(name) != kind]:
+            raise PublishError(f"{table}: Kusto table is missing or retypes {', '.join(bad)}; "
+                               "redeploy schema.kql before publishing")
+
+
 def _counts(sink, table, keys, purpose, timeout_s=None):
     with _service_call(f"{table} {purpose} query"):
         if timeout_s is not None and (timed_counts := getattr(sink, "counts_with_timeout", None)):
@@ -316,7 +332,9 @@ def _run(args, work_dir, bundles, sink_factory):
                 if not args.cluster or not args.database:
                     raise PublishError("Live publishing requires --cluster and --database")
                 with _service_call("Kusto client initialization"):
-                    sink = sink_factory(args.cluster, args.database)
+                    candidate = sink_factory(args.cluster, args.database)
+                _check_schema(candidate)  # Leaves sink unset on failure, so no bundle is queued.
+                sink = candidate
             # update consumes incrementally: still verify accepted requests if a later enqueue fails.
             queued.update(_submit(sink, work_dir, counts))
         except convert.MissingLabels:

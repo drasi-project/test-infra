@@ -237,8 +237,11 @@ the scheduled path without changing branch restrictions or approval policy.
 
 ## Query examples
 
+Throughput is per query. `ChangesPerSec` is source changes per second through
+that query, and `RecordsPerSec` is results delivered per second.
+
 ```kusto
-ThroughputTrend() | where VmSize == "Standard_D4s_v6"
+ThroughputTrend() | where VmSize == "Standard_D4s_v6" | project StartedAt, Variant, ReactionId, ChangesPerSec, RecordsPerSec
 
 ResourceTrend() | where Stat == "rss_peak_mib"
 

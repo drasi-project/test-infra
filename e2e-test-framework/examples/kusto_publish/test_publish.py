@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import publish
+import tables
 from fixtures import write_artifact, write_json
 
 
@@ -24,6 +25,10 @@ class FakeSink:
     def __init__(self):
         self.visible = Counter()
         self.ingested = {}
+        self.schema = {t: dict(cols) for t, cols in tables.TABLES.items()}
+
+    def columns(self, table):
+        return dict(self.schema[table])
 
     def tables_with_rows(self, run_key):
         return {t for (t, k), n in self.visible.items() if k == run_key and n}
@@ -414,6 +419,27 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(visible["Runs", KEY.replace("http_standard", "drasi_lib")], 1)
         data.KustoClient.assert_called_once_with(CLUSTER)
         ingest.QueuedIngestClient.assert_called_once_with(publish.ingest_uri_for(CLUSTER))
+
+    def test_outdated_table_schema_stops_before_any_ingest(self):
+        self.artifact(variants=("http_standard",))
+        for name, schema in (("missing", {}), ("retyped", {"ChangesPerSec": "string"})):
+            with self.subTest(name):
+                self.sink.schema["ReactionResults"] = {**dict(tables.TABLES["ReactionResults"]), **schema}
+                if name == "missing":
+                    del self.sink.schema["ReactionResults"]["ChangesPerSec"]
+                rc, log = self.live()
+                self.assertEqual(rc, 1)
+                self.assertIn("ReactionResults", log)
+                self.assertIn("ChangesPerSec", log)
+                self.assertIn("redeploy schema.kql", log)
+                self.assertEqual(self.sink.ingested, {})
+
+    def test_extra_kusto_columns_do_not_block_publishing(self):
+        self.artifact(variants=("http_standard",))
+        self.sink.schema["Runs"]["FutureColumn"] = "string"
+        rc, _ = self.live()
+        self.assertEqual(rc, 0)
+        self.assertIn(("Runs", KEY), self.sink.ingested)
 
 
 if __name__ == "__main__":

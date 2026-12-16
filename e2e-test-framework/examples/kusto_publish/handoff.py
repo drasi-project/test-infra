@@ -26,6 +26,8 @@ SERVER_FILES = {"server_metrics/meta.json", "server_metrics/summary.json", "logs
                 *(f"server_metrics/{name}.jsonl{ext}" for name in ("samples", "events") for ext in ("", ".gz"))}
 PERF_FILE = re.compile(r"test_data_cache/(?:test_runs/[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)?reactions/"
                        + REACTION + r"/output_log/performance_metrics/performance_metrics_[0-9]+(?:_[0-9]+)?\.json")
+SOURCE_FILE = re.compile(r"test_data_cache/(?:test_runs/[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)?sources/"
+                         r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*/test_run_summary\.json")
 LABELS = "workflow-labels.json"
 BUILD_FAILURE = "build-failure.json"
 BUILD_STEPS = (("dependencies", "apt-get"), ("dependencies", "libjq"), ("toolchain", "rustup"),
@@ -74,7 +76,7 @@ def allowed(name, labels):
         return False
     if path in ("", "determinism_verdict.json", "effective-config.json") or re.fullmatch(f"final_reaction_state__{REACTION}\\.json", path):
         return True
-    if PERF_FILE.fullmatch(path):
+    if PERF_FILE.fullmatch(path) or SOURCE_FILE.fullmatch(path):
         return True
     return variant != "drasi_lib" and (path in SERVER_FILES or (
         labels["event_name"] == "workflow_dispatch" and labels["inputs"]["tracing"] in ("0.01", "0.1", "1.0")

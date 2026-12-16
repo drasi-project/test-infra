@@ -70,6 +70,19 @@ def _write_server(folder, tracing, crash):
             "export_failed: 0, collector_rejected: 0, shutdown_discarded: 0 }\n"), encoding="utf-8")
 
 
+def write_source_summary(folder: Path, *, start_ns: int, end_ns: int, events: int = 1060, skipped: int = 10,
+                         run_id: str = "repo.test.run", source: str = "facilities-db",
+                         cache: str = "test_data_cache") -> Path:
+    """The test service's per-source result summary, written when its generator finishes."""
+    path = folder / cache / "sources" / source / "test_run_summary.json"
+    write_json(path, {
+        "actual_start_time_ns": start_ns, "actual_end_time_ns": end_ns,
+        "num_source_change_events": events, "num_skipped_source_events": skipped,
+        "test_run_source_id": f"{run_id}.{source}",
+    })
+    return path
+
+
 def write_artifact(root: Path, *, variants=("drasi_lib", "http_standard"), present=None,
                    exit_codes=None, tracing=False, crash=False) -> Path:
     present = variants if present is None else present

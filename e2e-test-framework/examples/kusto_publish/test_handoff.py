@@ -15,7 +15,7 @@ from unittest.mock import patch
 import convert
 import handoff
 import publish
-from fixtures import write_artifact, write_json
+from fixtures import START, write_artifact, write_json, write_source_summary
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -64,7 +64,7 @@ class HandoffTests(unittest.TestCase):
         folder, = self.out.iterdir()
         rows = convert.convert_artifact(folder, "t")
         self.assertEqual([(r["RunKey"], r["Status"], r["TotalRecordsPerSec"]) for r in rows["Runs"]],
-                         [(f"123.1.{VM}.drasi_lib", "success", None), (f"123.1.{VM}.http_standard", "failure", 10)])
+                         [(f"123.1.{VM}.drasi_lib", "success", None), (f"123.1.{VM}.http_standard", "failure", None)])
         self.assertEqual(len(rows["Spans"]), 1)
         self.assertTrue(all(rows.values()))
         self.assertFalse(any(MARKER.encode() in p.read_bytes() for p in folder.rglob("*") if p.is_file()))
@@ -258,6 +258,22 @@ class HandoffTests(unittest.TestCase):
                              {f"123.{identity}.{variant}" for identity in
                               (f"1.{VM}", f"2.{VM}", "1.Standard_F4as_v7")
                               for variant in ("drasi_lib", "http_standard")})
+
+    def test_source_summaries_survive_the_handoff(self):
+        self.fixture()  # drasi_lib + http_standard
+        kept = [write_source_summary(self.remote / "http_standard", start_ns=START - 500_000_000,
+                                     end_ns=START + 9_500_000_000, cache="test_data_cache/test_runs/repo.test.run"),
+                write_source_summary(self.remote / "drasi_lib", start_ns=START - 500_000_000,
+                                     end_ns=START + 9_500_000_000)]
+        log = self.remote / "http_standard/test_data_cache/sources/facilities-db/source_change_log/log_0.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(MARKER)
+        handoff.pack(self.remote, self.labels, self.archive, NAME)
+        handoff.restore(self.archive, self.out, NAME)
+        folder, = self.out.iterdir()
+        for path in kept:
+            self.assertEqual((folder / path.relative_to(self.remote)).read_bytes(), path.read_bytes())
+        self.assertFalse(any(MARKER.encode() in p.read_bytes() for p in folder.rglob("*") if p.is_file()))
 
 
 class WorkflowTests(unittest.TestCase):

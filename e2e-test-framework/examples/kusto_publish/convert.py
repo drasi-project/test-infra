@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import samples
-from tables import RUN_KEY_RE, SCHEMA_VERSION, TABLES, iso_nanos, iso_seconds, jsonl_path, run_key
+from tables import RUN_KEY_RE, ROW_SCHEMA_VERSION, SCHEMA_VERSION, TABLES, iso_nanos, iso_seconds, jsonl_path, run_key
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[3] / ".github/scripts"))
@@ -233,7 +233,15 @@ def _telemetry_rows(folder, run, meta):
         run["SpansDropped"] = spans.dropped_spans(folder / "logs/drasi-server.log", crashed)
 
 
-def _reaction_rows(key, perf, reactions):
+def _source_columns(source, end_ns):
+    """Per-query input rate: source changes ÷ (first source change → this query's last result)."""
+    if not source or type(end_ns) is not int or end_ns <= source["start_time_ns"] or source["changes"] <= 0:
+        return None, None, None
+    start, changes = source["start_time_ns"], source["changes"]
+    return changes, iso_nanos(start), round(changes / ((end_ns - start) / 1e9), 1)
+
+
+def _reaction_rows(key, perf, reactions, source):
     for r in reactions:
         rid = r["reaction_id"]
         metrics = perf.get(rid, {})
@@ -245,12 +253,15 @@ def _reaction_rows(key, perf, reactions):
                 "RunKey": key, "ReactionId": rid, "Phase": phase,
                 "StartTime": _time(_int(part.get("start_time_ns")), iso_nanos),
                 "EndTime": _time(_int(part.get("end_time_ns")), iso_nanos),
+                "SourceChanges": None, "SourceStartTime": None, "ChangesPerSec": None,
             }
             if phase == "total":
                 row.update(Status=_text(r["status"]), Records=_int(r.get("records")),
                            DurationS=_number(r.get("duration_s")),
                            RecordsPerSec=_number(r.get("records_per_sec")), Determinism=r["determinism"],
                            Sha256=_text(r.get("sha256")), ErrorMessage=_text(r.get("error_message")))
+                row["SourceChanges"], row["SourceStartTime"], row["ChangesPerSec"] = _source_columns(
+                    source, _int(part.get("end_time_ns")))
             else:
                 duration, rate = _int(part.get("duration_ns")), _number(part.get("records_per_second"))
                 row.update(Records=_int(part.get("record_count")), Status=None, Determinism=None,
@@ -295,7 +306,7 @@ def _variant_rows(folder, labels, hardware, suite_version, manifest, published_a
                ExitCode=code, StartedAt=_iso(started), FinishedAt=_iso(finished),
                CpuModel=_text(hardware.get("cpu_model")), CpuCount=_int(hardware.get("cpu_count"), 32),
                MemTotalKb=_int(hardware.get("mem_total_kb")), Config=_clean(config),
-               SchemaVersion=SCHEMA_VERSION, PublishedAt=published_at)
+               SchemaVersion=ROW_SCHEMA_VERSION, PublishedAt=published_at)
     if server:
         info = _object(meta.get("drasi_server"))
         version = _text(info.get("version")) or _text(suite_version) or emit_summary.find_server_version(folder)
@@ -311,8 +322,13 @@ def _variant_rows(folder, labels, hardware, suite_version, manifest, published_a
                 folder, variant, suite, expected=expected)
         except (AttributeError, TypeError, ValueError, OverflowError, RecursionError):
             raise ValueError("Invalid reaction or performance data") from None
-        run.update(TotalRecords=_int(totals.get("records")), TotalRecordsPerSec=_number(totals.get("records_per_sec")))
-        yield from _reaction_rows(key, perf, reactions)
+        # The summed TotalRecordsPerSec mixed different queries' outputs; it stays null from
+        # ROW_SCHEMA_VERSION 2. ReactionResults carries each query's own ChangesPerSec instead.
+        run.update(TotalRecords=_int(totals.get("records")))
+        run_ids = {p["test_run_reaction_id"].rpartition(".")[0] for p in perf.values()
+                   if isinstance(p, dict) and isinstance(p.get("test_run_reaction_id"), str)}
+        source = emit_summary.find_source_summary(folder, run_ids, variant=variant, suite=suite)
+        yield from _reaction_rows(key, perf, reactions, source)
     run["Determinism"] = emit_summary.overall_determinism(verdicts, reactions)
     yield "Runs", run
 

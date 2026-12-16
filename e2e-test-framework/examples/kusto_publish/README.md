@@ -78,6 +78,7 @@ diagnostic. Do not copy private files into an issue to troubleshoot.
 Live mode uses Azure CLI authentication for the query endpoint and its `ingest-` counterpart. The database defaults to `drasi_perf`. The default live spool is private and removed on exit; an explicit `--out` retains local files.
 
 * `RunKey` is `<run_id>.<original_attempt>.<vm_size>.<variant>`. Replaying an immutable bundle uses the same key; rerunning the benchmark gives it a new attempt.
+* Before queueing anything, the publisher compares every table's live columns (`getschema`) with the contract. MULTIJSON ingestion silently drops properties a table lacks, and row counts would still verify, so a missing or retyped column stops publishing with no rows queued. Redeploy `schema.kql` first. Extra columns in Kusto are fine.
 * For each table/key, an exact existing count skips the submission. A **nonzero mismatch** fails the bundle's preflight; inspect it privately rather than deleting or resubmitting rows. Missing groups are queued as MULTIJSON with matching deterministic `ingest_by_tags` and `ingest_if_not_exists`. The service-side condition protects concurrent retries, including a previous request that is queued but not yet queryable.
 * Queue acceptance is not success. The publisher checks counts immediately, then polls missing groups every 15 seconds for up to 10 minutes. A timeout, mismatch, malformed bundle or service error yields a warning and nonzero publisher status. After an ambiguous queue error or timeout, replay the **same bundle**, not an edited copy. The workflow's publish job is intended to be `continue-on-error`; its result must not replace the benchmark's outcome.
 * An empty input parent does nothing. A legacy bundle without `workflow-labels.json` is skipped with a warning; unreadable or malformed labels are errors. Other bundles can still publish.
@@ -92,6 +93,18 @@ Live mode uses Azure CLI authentication for the query endpoint and its `ingest-`
 | `RunMetrics`, `RunEvents` | Summary statistics and run events |
 | `Scrapes`, `MetricSamples`, `HistogramSamples` | Scrape status, scalar samples and histogram distributions |
 | `Spans` | Sampled OTLP spans when captured |
+
+Throughput is per query. On each `ReactionResults` `total` row:
+- **`ChangesPerSec`** is the input rate: `SourceChanges ÷ (SourceStartTime → EndTime)`.
+  - `SourceChanges` and `SourceStartTime` come from the test service's
+    `sources/<id>/test_run_summary.json`: changes sent minus skipped, and the first send.
+  - `EndTime` is when that query's last expected result arrived.
+- **`RecordsPerSec`** is the output rate: results from the first result to the last.
+
+The three source columns stay null without exactly one current-run source summary.
+
+`Runs.TotalRecordsPerSec` is null from `SchemaVersion` 2 on, because it summed
+different queries' outputs. `TotalRecords` is a sum of results, not a throughput.
 
 `workflow-labels.json` records **requested** settings. Each variant's
 `effective-config.json` records the queries and expected reaction IDs resolved by

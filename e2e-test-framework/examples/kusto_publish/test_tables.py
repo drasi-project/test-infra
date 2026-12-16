@@ -76,6 +76,15 @@ class TablesTest(unittest.TestCase):
         self.assertIn("tostring(Labels.operation)", latency)
         self.assertIn("tostring(Labels.phase)", latency)
 
+    def test_trends_gate_on_the_per_query_rate(self):
+        schema = SCHEMA.read_text()
+        trend = schema.split("TrendRuns() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("isnull(ChangesPerSec)", trend)
+        self.assertNotIn("TotalRecordsPerSec", trend)  # null from SchemaVersion 2: would empty every trend
+        throughput = schema.split("ThroughputTrend() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("ChangesPerSec", throughput)
+        self.assertIn("SourceChanges", throughput)
+
     def test_run_key(self):
         self.assertEqual(tables.run_key("123", 2, "Standard_D4s_v6", "http_standard"),
                          "123.2.Standard_D4s_v6.http_standard")

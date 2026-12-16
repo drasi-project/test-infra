@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 1  # workflow-labels.json format; bundles stay replayable across row changes
+ROW_SCHEMA_VERSION = 2  # Runs.SchemaVersion: 2 = per-query ChangesPerSec, no summed TotalRecordsPerSec
 TABLES: dict[str, tuple[tuple[str, str], ...]] = {
     "Runs": (
         ("RunKey", "string"),
@@ -67,6 +68,9 @@ TABLES: dict[str, tuple[tuple[str, str], ...]] = {
         ("Determinism", "string"),
         ("Sha256", "string"),
         ("ErrorMessage", "string"),
+        ("SourceChanges", "long"),
+        ("SourceStartTime", "datetime"),
+        ("ChangesPerSec", "real"),
     ),
     "RunMetrics": (
         ("RunKey", "string"),

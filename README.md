@@ -7,10 +7,12 @@ Testing infrastructure and tools for Drasi, a Change Processing Platform that ma
 ```
 test-infra/
 ├── e2e-test-framework/    # End-to-end testing framework
-└── data-tools/            # Data utilities and CLI tools
-    ├── gdelt/             # GDELT news data tools
-    ├── wikidata/          # Wikidata query tools
-    └── redis/             # Redis stream utilities
+├── data-tools/           # Data utilities and CLI tools
+│   ├── gdelt/            # GDELT news data tools
+│   ├── wikidata/         # Wikidata query tools
+│   └── redis/            # Redis stream utilities
+└── simulators/
+    └── github/           # Standalone GitHub API and webhook simulator
 ```
 
 ## E2E Test Framework
@@ -41,6 +43,21 @@ The `data-tools/` directory contains CLI utilities for working with external dat
 | `redis/redis-stream-cli` | Utilities for Redis stream operations |
 
 ## Development Setup
+
+### GitHub Simulator
+
+[`simulators/github/`](simulators/github/README.md) provides a local GitHub
+REST/GraphQL subset, a control API, signed webhook delivery, faults, schemas
+and recorded contract fixtures for tests and demos. It is an upstream-system
+simulator, not a Drasi plugin. Its standalone Cargo workspace pins shared
+Drasi crates to an exact Git revision and needs no sibling checkout.
+
+```bash
+cd simulators/github
+cargo build --locked
+cargo test --locked
+cargo install --locked --path .
+```
 
 ### Git Hooks
 

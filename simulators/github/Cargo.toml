@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+
+[package]
+rust-version = "1.95.0"
+name = "drasi-github-simulator"
+version = "0.11.3"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/drasi-project/test-infra"
+description = "A local GitHub simulator for tests and demos of Drasi applications: GitHub's REST subset, a control API and a webhook queue"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "drasi_github_simulator"
+
+[[bin]]
+name = "drasi-github-simulator"
+path = "src/main.rs"
+
+[dependencies]
+drasi-github-common = { git = "https://github.com/drasi-project/drasi-core.git", rev = "bf1dee82f3adc829c1c23872fc0b1b894dfe13da", features = ["test-support"] }
+drasi-http-common = { git = "https://github.com/drasi-project/drasi-core.git", rev = "bf1dee82f3adc829c1c23872fc0b1b894dfe13da", features = ["client"] }
+anyhow = "1"
+axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+jsonschema = { version = "0.18", default-features = false }
+tempfile = "3"
+
+[lints.rust]
+warnings = "deny"
+unused = "warn"
+
+[lints.clippy]
+print_stdout = "warn"
+unwrap_used = "warn"
+uninlined_format_args = "warn"
+mod_module_files = "warn"
+ptr_arg = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"
+
+[profile.release]
+codegen-units = 1
+lto = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

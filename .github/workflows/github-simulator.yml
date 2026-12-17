@@ -1,0 +1,35 @@
+name: GitHub simulator
+
+on:
+  pull_request:
+    paths:
+      - simulators/github/**
+      - .github/workflows/github-simulator.yml
+  push:
+    branches: [main-cg]
+    paths:
+      - simulators/github/**
+      - .github/workflows/github-simulator.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: simulators/github
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Simulator, schemas and recorded contracts
+        run: cargo test --locked --all-targets
+      - name: Contract recorder syntax
+        run: node --check contracts/record.mjs

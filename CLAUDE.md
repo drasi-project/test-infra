@@ -7,6 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Drasi Test Infrastructure - A comprehensive testing framework for Drasi's reactive graph intelligence platform. The repository contains:
 - **E2E Test Framework**: Rust-based testing infrastructure that simulates data sources, dispatches change events, and monitors query results
 - **Data Tools**: CLI utilities for working with GDELT and Wikidata external data sources
+- **Simulators**: Standalone upstream-system tools in `simulators/`; the GitHub simulator has its own Cargo workspace, pinned Drasi Git dependencies, schemas and recorded contract fixtures
 
 ## Recent Changes
 

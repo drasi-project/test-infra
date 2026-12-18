@@ -24,7 +24,7 @@
       "event": "issue_comment",
       "action": "created",
       "installation_id": null,
-      "repository_id": 1373648176,
+      "repository_id": 456,
       "url": "",
       "throttled_at": null,
       "request": {

@@ -59,8 +59,8 @@
       "updated_at": "2020-01-22T19:33:08Z",
       "actor": {
         "login": "REDACTED",
-        "id": 4021243,
-        "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+        "id": 1,
+        "node_id": "MDQ6VXNlcjE=",
         "avatar_url": "REDACTED",
         "gravatar_id": "REDACTED",
         "url": "https://example.invalid/REDACTED",
@@ -83,8 +83,8 @@
       "run_started_at": "2020-01-22T19:33:08Z",
       "triggering_actor": {
         "login": "REDACTED",
-        "id": 4021243,
-        "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+        "id": 1,
+        "node_id": "MDQ6VXNlcjE=",
         "avatar_url": "REDACTED",
         "gravatar_id": "REDACTED",
         "url": "https://example.invalid/REDACTED",
@@ -131,8 +131,8 @@
         "full_name": "octocat/Hello-World",
         "owner": {
           "login": "REDACTED",
-          "id": 4021243,
-          "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+          "id": 1,
+          "node_id": "MDQ6VXNlcjE=",
           "avatar_url": "REDACTED",
           "gravatar_id": "REDACTED",
           "url": "https://example.invalid/REDACTED",
@@ -163,8 +163,8 @@
         "full_name": "octocat/Hello-World",
         "owner": {
           "login": "REDACTED",
-          "id": 4021243,
-          "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+          "id": 1,
+          "node_id": "MDQ6VXNlcjE=",
           "avatar_url": "REDACTED",
           "gravatar_id": "REDACTED",
           "url": "https://example.invalid/REDACTED",

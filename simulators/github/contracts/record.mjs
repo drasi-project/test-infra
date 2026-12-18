@@ -87,19 +87,42 @@ function options(args) {
   return values;
 }
 
-// Personal text, URLs and signatures are replaced; keys, types and nulls stay.
-function redact(value, key = "", parent = "") {
-  if (Array.isArray(value)) return value.map((item) => redact(item, "", key));
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, redact(item, name, key)]));
-  }
-  if (typeof value !== "string") return value;
-  if (key === "url" || key.endsWith("_url") || key === "href") return "https://example.invalid/REDACTED";
-  if (["email", "login", "body", "title", "message", "description", "display_title", "signature", "payload", "token"].includes(key)
-    || (key === "name" && ["author", "committer", "creator"].includes(parent))) {
-    return "REDACTED";
-  }
-  return value;
+// Keys whose strings are replaced: personal text, names (of people,
+// repositories, labels and CI jobs), refs, paths and code, and node IDs,
+// which encode the account, repository or object they name.
+const REDACTED_KEYS = new Set([
+  "base_ref", "body", "context", "description", "diff_hunk", "display_title", "email",
+  "full_name", "global_id", "head_branch", "head_ref", "homepage", "label", "login", "message",
+  "name", "node_id", "path", "payload", "ref", "signature", "summary", "target_commitish", "text",
+  "title", "token", "topics",
+]);
+
+// Replaces what identifies a person, the repository or its CI; keys, value
+// types, nulls and empty strings stay. Those strings become `REDACTED`, URLs
+// `https://example.invalid/REDACTED`, and the IDs of accounts (objects with
+// a `login`) and repositories (with a `full_name`, or a `repository_id`) are
+// numbered 1, 2, ... in order of first appearance. Placeholders are kept, so
+// redacting a fixture again changes nothing.
+function redact(body) {
+  const numbers = new Map();
+  const walk = (value, key, numbered) => {
+    if (Array.isArray(value)) return value.map((item) => walk(item, key === "topics" ? key : "", false));
+    if (value && typeof value === "object") {
+      const owner = "login" in value || "full_name" in value;
+      return Object.fromEntries(Object.entries(value).map(([name, item]) =>
+        [name, walk(item, name, name === "repository_id" || (owner && name === "id"))]));
+    }
+    if (typeof value === "number" && numbered) {
+      if (!numbers.has(value)) numbers.set(value, numbers.size + 1);
+      return numbers.get(value);
+    }
+    if (typeof value !== "string" || value === "" || value === "REDACTED" || value.startsWith("https://example.invalid/")) {
+      return value;
+    }
+    if (key === "url" || key.endsWith("_url") || key === "href") return "https://example.invalid/REDACTED";
+    return REDACTED_KEYS.has(key) ? "REDACTED" : value;
+  };
+  return walk(body, "", false);
 }
 
 // Runs `gh api` with `args`; answers the status, `Link` header and body.

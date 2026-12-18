@@ -29,15 +29,15 @@
           "provider": "github",
           "data": {
             "id": 5379958714,
-            "global_id": "PR_kwDOUeA1MM8AAAABQKunug"
+            "global_id": "REDACTED"
           }
         },
         {
           "type": "branch",
           "provider": "github",
           "data": {
-            "base_ref": "main",
-            "head_ref": "copilot/492-fix-issue-description"
+            "base_ref": "REDACTED",
+            "head_ref": "REDACTED"
           }
         }
       ],

@@ -18,6 +18,7 @@ use axum::{
 };
 use drasi_github_common::model::review_comment_parent;
 use drasi_github_common::testing::{FakeGitHub, Fault, User};
+use percent_encoding::percent_decode_str;
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
 
@@ -104,7 +105,14 @@ async fn handle(
         }
     };
     let path = uri.path().trim_start_matches("/control").trim_matches('/');
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    // Each segment is decoded on its own, so an encoded `/` (in a label
+    // such as `area/ui`) stays in its segment.
+    let parts: Vec<String> = path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(|part| percent_decode_str(part).decode_utf8_lossy().into_owned())
+        .collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let answer = async {
         let fake = shared.fake()?;
         sync_events(&shared, &fake).await;
@@ -351,10 +359,17 @@ async fn control(
                 .collect();
             let mut all = true;
             let mut sent = Vec::new();
+            let mut skipped = Vec::new();
             for id in pending {
-                let (accepted, delivery) = webhooks::send(shared, id).await?;
-                all &= accepted;
-                sent.push(webhooks::view(&delivery));
+                match webhooks::send(shared, id).await {
+                    Ok((accepted, delivery)) => {
+                        all &= accepted;
+                        sent.push(webhooks::view(&delivery));
+                    }
+                    Err(refusal @ Refusal::Stopped) => return Err(refusal.into()),
+                    // Another request held, dropped or sent it first.
+                    Err(Refusal::NotPending(_) | Refusal::Missing) => skipped.push(id),
+                }
             }
             Ok((
                 if all {
@@ -362,7 +377,7 @@ async fn control(
                 } else {
                     StatusCode::BAD_GATEWAY
                 },
-                json!({"deliveries": sent}),
+                json!({"deliveries": sent, "skipped": skipped}),
             ))
         }
         ("POST", ["webhooks", "fail-next"]) => {
@@ -548,16 +563,18 @@ async fn scenario(
     };
     match (method.as_str(), rest) {
         ("POST", ["issues"]) => {
-            let mut issue = fake.open_issue(repository, text(body, "title")?, &who);
-            let number = issue["number"].as_u64().unwrap_or_default();
-            let labels: Vec<Value> = if body.get("labels").is_some() {
+            let title = text(body, "title")?;
+            let names = if body.get("labels").is_some() {
                 labels(body)?
-                    .iter()
-                    .map(|name| fake.label(repository, name))
-                    .collect()
             } else {
                 Vec::new()
             };
+            let mut issue = fake.open_issue(repository, title, &who);
+            let number = issue["number"].as_u64().unwrap_or_default();
+            let labels: Vec<Value> = names
+                .iter()
+                .map(|name| fake.label(repository, name))
+                .collect();
             issue = fake.change_issue(repository, number, |issue| {
                 if let Some(text) = body["body"].as_str() {
                     issue["body"] = text.into();
@@ -656,23 +673,36 @@ async fn scenario(
         }
         ("DELETE", ["issues", number, "labels", label]) => {
             let number = number_of(number)?;
-            let (_, pull) = as_issue(fake, repository, number).ok_or_else(|| missing("issue"))?;
-            let label = (*label).to_owned();
+            let (object, pull) =
+                as_issue(fake, repository, number).ok_or_else(|| missing("issue"))?;
+            // Names match regardless of case, as the fake's labels do.
+            let removed = object["labels"]
+                .as_array()
+                .and_then(|labels| {
+                    labels.iter().find(|item| {
+                        item["name"]
+                            .as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(label))
+                    })
+                })
+                .cloned()
+                .ok_or_else(|| missing("label on the issue or pull request"))?;
+            let name = removed["name"].as_str().unwrap_or(label);
             if pull {
-                let object = fake.unlabel_pull_request(repository, number, &label);
+                let object = fake.unlabel_pull_request(repository, number, name);
                 let deliveries = emit(
                     "pull_request",
                     Some("unlabeled"),
-                    json!({"number": number, "pull_request": object, "label": {"name": label}}),
+                    json!({"number": number, "pull_request": object, "label": removed}),
                 )
                 .await;
                 changed(object, deliveries)
             } else {
-                let object = fake.unlabel_issue(repository, number, &label);
+                let object = fake.unlabel_issue(repository, number, name);
                 let deliveries = emit(
                     "issues",
                     Some("unlabeled"),
-                    json!({"issue": object, "label": {"name": label}}),
+                    json!({"issue": object, "label": removed}),
                 )
                 .await;
                 changed(object, deliveries)
@@ -723,23 +753,24 @@ async fn scenario(
             changed(comment, deliveries)
         }
         ("POST", ["pulls"]) => {
+            let title = text(body, "title")?;
+            let names = if body.get("labels").is_some() {
+                labels(body)?
+            } else {
+                Vec::new()
+            };
             let head = body["head"].as_str().unwrap_or("topic");
             let head_sha = body["headSha"].as_str().map_or_else(sha, str::to_owned);
             let base = body["base"].as_str().map(str::to_owned).or_else(|| {
                 fake.repository(repository)
                     .and_then(|repository| repository["default_branch"].as_str().map(str::to_owned))
             });
-            let pull =
-                fake.open_pull_request(repository, text(body, "title")?, &who, head, &head_sha);
+            let pull = fake.open_pull_request(repository, title, &who, head, &head_sha);
             let number = pull["number"].as_u64().unwrap_or_default();
-            let labels: Vec<Value> = if body.get("labels").is_some() {
-                labels(body)?
-                    .iter()
-                    .map(|name| fake.label(repository, name))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let labels: Vec<Value> = names
+                .iter()
+                .map(|name| fake.label(repository, name))
+                .collect();
             let pull = fake.change_pull_request(repository, number, |pull| {
                 if let Some(text) = body["body"].as_str() {
                     pull["body"] = text.into();
@@ -939,12 +970,12 @@ async fn scenario(
             let milestone =
                 fake.add_milestone(repository, text(body, "title")?, body["dueOn"].as_str());
             let number = milestone["number"].as_u64().unwrap_or_default();
-            let milestone = match body["description"].as_str() {
-                Some(description) => fake.change_milestone(repository, number, |milestone| {
+            let milestone = fake.change_milestone(repository, number, |milestone| {
+                milestone["creator"] = who.json();
+                if let Some(description) = body["description"].as_str() {
                     milestone["description"] = description.into();
-                }),
-                None => milestone,
-            };
+                }
+            });
             let deliveries = emit(
                 "milestone",
                 Some("created"),
@@ -1130,13 +1161,12 @@ async fn scenario(
                 draft,
             );
             let id = release["id"].as_u64().unwrap_or_default();
-            let release = if body["prerelease"] == true {
-                fake.change_release(repository, id, |release| {
-                    release["prerelease"] = true.into()
-                })
-            } else {
-                release
-            };
+            let release = fake.change_release(repository, id, |release| {
+                release["author"] = who.json();
+                if body["prerelease"] == true {
+                    release["prerelease"] = true.into();
+                }
+            });
             let mut deliveries =
                 emit("release", Some("created"), json!({"release": release})).await;
             if !draft {

@@ -443,7 +443,7 @@ openssl genrsa -out app-key.pem 2048
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `app.id` | integer | `4242` | The App's ID: the `iss` of its JWTs. |
-| `app.privateKeyPath` | string | | A file holding the App's RSA key (PEM, PKCS#1 or PKCS#8), relative to the working directory. |
+| `app.privateKeyPath` | string | | A file holding the App's RSA key (PEM, PKCS#1 or PKCS#8), relative to the working directory. Any other key is refused. |
 | `app.privateKeyPem` | string | | The key itself, instead of a file. Exactly one of the two. |
 | `app.installations` | array | `[]` | `{"owner": "acme"}` covers all of the owner's repositories; add `"repositories": ["acme/widgets"]` to cover only those. |
 
@@ -504,6 +504,7 @@ Other refusals read, for example:
 Error: widgets is not owner/name
 Error: http://example.com/hook: a webhook destination is http or https on a literal loopback address, without credentials
 Error: token for nobody: no such user
+Error: the App key is not a PEM private key
 ```
 
 ## The control API
@@ -597,11 +598,12 @@ and queues the deliveries GitHub would send: one for each webhook that covers
 the repository, in order. It answers `{"object": ..., "deliveries": [...]}`:
 the object as the REST API now shows it, and the IDs of the queued
 deliveries. Creating answers `201`, the others `200`; an unknown repository or
-object is `404`.
+object is `404`. A refused change makes nothing and queues nothing.
 
 Paths are under `/control/repos/{owner}/{repo}/`. Every body may name its
 `sender`: the login of a configured user, by default the first; it is the
-event's `sender` and the author of what it creates.
+event's `sender` and the author of what it creates (but not a workflow run's
+`actor`; see [Limits](#limits)).
 
 | Request | Queues |
 |---|---|
@@ -656,6 +658,11 @@ from.
 | `POST issues/{number}/labels` | `labels` | array | one of the two | | Names or `{"name": ...}`. |
 | | `label` | string | one of the two | | One name. |
 | `POST issues/{number}/comments`, `PATCH comments/{id}` | `body` | string | yes | | The comment's text. |
+
+`DELETE issues/{number}/labels/{label}` names the label in the path,
+percent-encoded: `labels/good%20first%20issue`, or `labels/area%2Fui` for
+`area/ui`. A label the issue or pull request doesn't have is `404`, and
+nothing is queued.
 
 #### Pull requests and reviews
 
@@ -778,7 +785,7 @@ curl -s -H "$A" -X POST $C/repos/acme/widgets/issues \
 | Request | Body | Does |
 |---|---|---|
 | `GET /control/webhooks` | | `{"failNext": n, "deliveries": [...]}`: the queue, oldest first. |
-| `POST /control/webhooks/deliver` | | Sends every pending delivery in order. `200` when each was answered 2xx, else `502`; either way `{"deliveries": [...]}` with the ones it sent. |
+| `POST /control/webhooks/deliver` | | Sends every pending delivery in order. `200` when each was answered 2xx, else `502`; either way `{"deliveries": [...], "skipped": [...]}`: the ones it sent, and the IDs of those another request held, dropped or sent before this one reached them. |
 | `POST /control/webhooks/{id}/deliver` | | Sends one pending delivery: `200` or `502` with the delivery. |
 | `POST /control/webhooks/{id}/hold` | | Pending → `held`: `deliver` skips it. |
 | `POST /control/webhooks/{id}/release` | | Held → `pending`. |
@@ -1217,7 +1224,7 @@ file itself; the simulator refuses it, as it refuses any unknown field.
 [`contracts/`](contracts/README.md) holds GitHub's answers to every REST
 operation and GraphQL query above that Drasi's GitHub components use:
 redacted recordings of api.github.com, and documented shapes where there is
-no recording yet.
+no recording yet or a recording's array has no items to compare with.
 `tests/contracts.rs` checks that each of the simulator's answers has GitHub's
 status, only fields GitHub has (with GitHub's types), and every field those
 components read. The contracts README covers provenance, recording again and
@@ -1234,3 +1241,12 @@ the follow-ups.
   its merge fields.
 - Times are the simulator's clock; there is no way to move it.
 - A restart loses everything; a test starts a new simulator.
+- A review made through the control API has its `body` only in its
+  `pull_request_review` delivery; the REST API answers the review with an
+  empty `body`.
+- A workflow run made through the control API has octocat (id 1) as its
+  `actor`, whatever its `sender`. `PATCH runs/{id}` rebuilds the run from its
+  ID, name and head SHA, so its other fields go back to a new run's: `event`
+  is `push`, `head_branch` is `main`, `created_at` is now and `actor` is
+  octocat, and a dispatched run loses its `path`, `url`, `run_started_at`
+  and `triggering_actor`.

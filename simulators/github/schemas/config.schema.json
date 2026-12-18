@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "urn:drasi:github-simulator:config",
   "title": "drasi-github-simulator configuration",
-  "description": "The simulator's configuration file. Every field is optional; `{}` starts an empty simulator on a free loopback port. The simulator also checks what this schema can't: user IDs and logins are distinct, each API token names a configured user, `controlToken` differs from every API token, no repository is listed twice, and the App's key can be read.",
+  "description": "The simulator's configuration file. Every field is optional; `{}` starts an empty simulator on a free loopback port. The simulator also checks what this schema can't: user IDs and logins are distinct, each API token names a configured user, `controlToken` differs from every API token, no repository is listed twice, and the App's key can be read and is an RSA private key in PEM (PKCS#1 or PKCS#8).",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -101,7 +101,7 @@
       "properties": {
         "id": { "description": "The App's ID: the `iss` of its JWTs.", "type": "integer", "minimum": 1, "default": 4242 },
         "privateKeyPath": { "description": "A file holding the App's private key: RSA PEM, PKCS#1 or PKCS#8.", "type": "string", "minLength": 1 },
-        "privateKeyPem": { "description": "The App's private key itself.", "type": "string", "minLength": 1 },
+        "privateKeyPem": { "description": "The App's private key itself: RSA PEM, PKCS#1 or PKCS#8.", "type": "string", "minLength": 1 },
         "installations": {
           "type": "array",
           "items": { "$ref": "#/definitions/installation" },

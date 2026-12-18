@@ -7,7 +7,7 @@
   },
   "request": {
     "method": "GET",
-    "path": "repos/{owner}/{repo}/hooks/680570450/deliveries",
+    "path": "repos/{owner}/{repo}/hooks/{hook}/deliveries",
     "query": "per_page=2&page=1"
   },
   "response": {

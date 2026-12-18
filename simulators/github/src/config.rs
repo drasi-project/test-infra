@@ -126,19 +126,40 @@ fn app_id() -> u64 {
 }
 
 impl AppConfig {
-    /// The private key's PEM.
+    /// The private key's PEM: an RSA key the fake can sign with.
     ///
     /// # Errors
     ///
-    /// Returns an error if neither or both are set, or the file is unreadable.
+    /// Returns an error if neither or both are set, the file is unreadable,
+    /// or the key is not an RSA private key in PEM (PKCS#1 or PKCS#8).
     pub fn private_key(&self) -> Result<String> {
-        match (&self.private_key_path, &self.private_key_pem) {
+        let pem = match (&self.private_key_path, &self.private_key_pem) {
             (Some(path), None) => std::fs::read_to_string(path)
-                .with_context(|| format!("cannot read the App key {}", path.display())),
-            (None, Some(pem)) => Ok(pem.clone()),
+                .with_context(|| format!("cannot read the App key {}", path.display()))?,
+            (None, Some(pem)) => pem.clone(),
             _ => anyhow::bail!("app needs exactly one of privateKeyPath and privateKeyPem"),
-        }
+        };
+        rsa_key(&pem)?;
+        Ok(pem)
     }
+}
+
+/// Checks `pem` as `FakeGitHub::with_app` parses it, since that panics on a
+/// key it can't use.
+fn rsa_key(pem: &str) -> Result<()> {
+    use rustls_pki_types::{pem::PemObject, PrivateKeyDer};
+    // The parse error is left out: it can quote a line of the key.
+    let key = PrivateKeyDer::from_pem_slice(pem.as_bytes())
+        .map_err(|_| anyhow::anyhow!("the App key is not a PEM private key"))?;
+    let pair = match &key {
+        PrivateKeyDer::Pkcs1(der) => ring::signature::RsaKeyPair::from_der(der.secret_pkcs1_der()),
+        PrivateKeyDer::Pkcs8(der) => {
+            ring::signature::RsaKeyPair::from_pkcs8(der.secret_pkcs8_der())
+        }
+        _ => anyhow::bail!("the App key is not an RSA key"),
+    };
+    pair.map(drop)
+        .map_err(|error| anyhow::anyhow!("the App key is not a usable RSA key: {error}"))
 }
 
 /// An installation of the App.
@@ -363,6 +384,23 @@ mod tests {
             r#"{"unknown": 1}"#,
         ] {
             assert!(Config::from_json(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_app_key_the_fake_cannot_sign_with_is_refused() {
+        let app = |pem: &str| serde_json::json!({"app": {"privateKeyPem": pem}}).to_string();
+        Config::from_json(&app(&drasi_github_common::testing::app_key())).unwrap();
+        // PEM sections that parse, holding no usable RSA key.
+        let pem = |label: &str| format!("-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n");
+        for (key, reason) in [
+            ("not a key".to_owned(), "not a PEM private key"),
+            (pem("EC PRIVATE KEY"), "not an RSA key"),
+            (pem("PRIVATE KEY"), "not a usable RSA key"),
+            (pem("RSA PRIVATE KEY"), "not a usable RSA key"),
+        ] {
+            let error = Config::from_json(&app(&key)).unwrap_err();
+            assert!(format!("{error:#}").contains(reason), "{key}: {error:#}");
         }
     }
 

@@ -403,7 +403,7 @@
     "/control/webhooks/deliver": {
       "post": {
         "operationId": "deliverAll",
-        "summary": "Sends every pending delivery, in order.",
+        "summary": "Sends every pending delivery, in order, and skips one another request holds, drops or sends first.",
         "responses": {
           "200": {
             "description": "Each was answered 2xx.",
@@ -1197,7 +1197,7 @@
     "/control/repos/{owner}/{repo}/issues/{number}/labels/{label}": {
       "delete": {
         "operationId": "removeLabel",
-        "summary": "Removes a label: `issues.unlabeled` or `pull_request.unlabeled`.",
+        "summary": "Removes a label the issue or pull request has: `issues.unlabeled` or `pull_request.unlabeled`.",
         "responses": {
           "200": {
             "description": "The issue or pull request.",
@@ -1262,7 +1262,7 @@
             "name": "label",
             "in": "path",
             "required": true,
-            "description": "The label's name.",
+            "description": "The label's name, percent-encoded: `area%2Fui` for `area/ui`.",
             "schema": {
               "type": "string"
             }
@@ -3542,11 +3542,20 @@
             "items": {
               "$ref": "#/components/schemas/Delivery"
             }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "The pending deliveries another request held, dropped or sent before this one reached them."
           }
         },
         "additionalProperties": false,
         "required": [
-          "deliveries"
+          "deliveries",
+          "skipped"
         ]
       },
       "Queue": {

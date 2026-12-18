@@ -89,6 +89,7 @@ fn the_configuration_schema_accepts_what_the_simulator_accepts() {
         json!({"controlToken": "sim-token"}),
         json!({"users": [{"id": 1, "login": "a"}, {"id": 1, "login": "b"}]}),
         json!({"repositories": [{"fullName": "acme/widgets"}, {"fullName": "ACME/Widgets"}]}),
+        json!({"app": {"privateKeyPem": "not a key"}}),
     ] {
         assert_eq!(errors(&schema, &unchecked), Vec::<String>::new());
         assert!(Config::from_json(&unchecked.to_string()).is_err());

@@ -7,13 +7,13 @@
   },
   "request": {
     "method": "GET",
-    "path": "repos/{owner}/{repo}/hooks/680570450/deliveries",
+    "path": "repos/{owner}/{repo}/hooks/{hook}/deliveries",
     "query": "per_page=2"
   },
   "response": {
     "status": 200,
     "headers": {
-      "link": "<https://api.example.invalid/repositories/1373648176/hooks/680570450/deliveries?per_page=2&cursor=CURSOR>; rel=\"next\""
+      "link": "<https://api.example.invalid/REDACTED?per_page=2&cursor=CURSOR>; rel=\"next\""
     },
     "body": [
       {
@@ -27,7 +27,7 @@
         "event": "issue_comment",
         "action": "created",
         "installation_id": null,
-        "repository_id": 1373648176,
+        "repository_id": 1,
         "url": "",
         "throttled_at": null
       },
@@ -42,7 +42,7 @@
         "event": "pull_request",
         "action": "closed",
         "installation_id": null,
-        "repository_id": 1373648176,
+        "repository_id": 1,
         "url": "",
         "throttled_at": null
       }

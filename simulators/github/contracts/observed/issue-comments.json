@@ -13,7 +13,7 @@
   "response": {
     "status": 200,
     "headers": {
-      "link": "<https://api.example.invalid/repositories/1373648176/issues/361/comments?per_page=2&page=2>; rel=\"next\", <https://api.example.invalid/repositories/1373648176/issues/361/comments?per_page=2&page=3>; rel=\"last\""
+      "link": "<https://api.example.invalid/REDACTED?per_page=2&page=2>; rel=\"next\", <https://api.example.invalid/REDACTED?per_page=2&page=3>; rel=\"last\""
     },
     "body": [
       {
@@ -21,11 +21,11 @@
         "html_url": "https://example.invalid/REDACTED",
         "issue_url": "https://example.invalid/REDACTED",
         "id": 6944586101,
-        "node_id": "IC_kwDOUeA1MM8AAAABne35dQ",
+        "node_id": "REDACTED",
         "user": {
           "login": "REDACTED",
-          "id": 4021243,
-          "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+          "id": 1,
+          "node_id": "REDACTED",
           "avatar_url": "REDACTED",
           "gravatar_id": "REDACTED",
           "url": "https://example.invalid/REDACTED",
@@ -68,11 +68,11 @@
         "html_url": "https://example.invalid/REDACTED",
         "issue_url": "https://example.invalid/REDACTED",
         "id": 6945140825,
-        "node_id": "IC_kwDOUeA1MM8AAAABnfZwWQ",
+        "node_id": "REDACTED",
         "user": {
           "login": "REDACTED",
-          "id": 4021243,
-          "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+          "id": 1,
+          "node_id": "REDACTED",
           "avatar_url": "REDACTED",
           "gravatar_id": "REDACTED",
           "url": "https://example.invalid/REDACTED",

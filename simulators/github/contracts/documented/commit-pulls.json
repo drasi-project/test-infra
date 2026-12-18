@@ -16,7 +16,7 @@
       {
         "url": "https://example.invalid/REDACTED",
         "id": 5354553170,
-        "node_id": "PR_kwDOUeA1MM8AAAABPyf_Ug",
+        "node_id": "REDACTED",
         "html_url": "https://example.invalid/REDACTED",
         "diff_url": "https://example.invalid/REDACTED",
         "patch_url": "https://example.invalid/REDACTED",
@@ -32,8 +32,8 @@
         "title": "REDACTED",
         "user": {
           "login": "REDACTED",
-          "id": 4021243,
-          "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+          "id": 1,
+          "node_id": "REDACTED",
           "avatar_url": "REDACTED",
           "gravatar_id": "REDACTED",
           "url": "https://example.invalid/REDACTED",
@@ -64,8 +64,8 @@
         "assignees": [
           {
             "login": "REDACTED",
-            "id": 4021243,
-            "node_id": "MDQ6VXNlcjQwMjEyNDM=",
+            "id": 1,
+            "node_id": "REDACTED",
             "avatar_url": "REDACTED",
             "gravatar_id": "REDACTED",
             "url": "https://example.invalid/REDACTED",
@@ -85,8 +85,8 @@
           },
           {
             "login": "REDACTED",
-            "id": 198982749,
-            "node_id": "BOT_kgDOC9w8XQ",
+            "id": 2,
+            "node_id": "REDACTED",
             "avatar_url": "REDACTED",
             "gravatar_id": "REDACTED",
             "url": "https://example.invalid/REDACTED",
@@ -108,8 +108,8 @@
         "requested_reviewers": [
           {
             "login": "REDACTED",
-            "id": 2357007,
-            "node_id": "MDQ6VXNlcjIzNTcwMDc=",
+            "id": 3,
+            "node_id": "REDACTED",
             "avatar_url": "REDACTED",
             "gravatar_id": "REDACTED",
             "url": "https://example.invalid/REDACTED",
@@ -133,14 +133,14 @@
           "label": "REDACTED",
           "ref": "REDACTED",
           "repo": {
-            "id": 1373648176,
-            "node_id": "R_kgDOUeA1MA",
+            "id": 4,
+            "node_id": "REDACTED",
             "name": "REDACTED",
             "full_name": "REDACTED",
             "owner": {
               "login": "REDACTED",
-              "id": 159193111,
-              "node_id": "O_kgDOCX0YFw",
+              "id": 5,
+              "node_id": "REDACTED",
               "avatar_url": "REDACTED",
               "gravatar_id": "REDACTED",
               "url": "https://example.invalid/REDACTED",
@@ -210,7 +210,7 @@
             "git_commits_url": "https://example.invalid/REDACTED",
             "git_refs_url": "https://example.invalid/REDACTED",
             "git_tags_url": "https://example.invalid/REDACTED",
-            "git_url": "git://github.com/drasi-project/drasi-workgraph-dev.git",
+            "git_url": "https://example.invalid/REDACTED",
             "issue_comment_url": "https://example.invalid/REDACTED",
             "issue_events_url": "https://example.invalid/REDACTED",
             "issues_url": "https://example.invalid/REDACTED",
@@ -222,7 +222,7 @@
             "notifications_url": "https://example.invalid/REDACTED",
             "pulls_url": "https://example.invalid/REDACTED",
             "releases_url": "https://example.invalid/REDACTED",
-            "ssh_url": "git@github.com:drasi-project/drasi-workgraph-dev.git",
+            "ssh_url": "https://example.invalid/REDACTED",
             "stargazers_url": "https://example.invalid/REDACTED",
             "statuses_url": "https://example.invalid/REDACTED",
             "subscribers_url": "https://example.invalid/REDACTED",
@@ -238,8 +238,8 @@
           "sha": "873788ae603e9f6ebb164441019d1954f772879c",
           "user": {
             "login": "REDACTED",
-            "id": 159193111,
-            "node_id": "O_kgDOCX0YFw",
+            "id": 5,
+            "node_id": "REDACTED",
             "avatar_url": "REDACTED",
             "gravatar_id": "REDACTED",
             "url": "https://example.invalid/REDACTED",
@@ -262,14 +262,14 @@
           "label": "REDACTED",
           "ref": "REDACTED",
           "repo": {
-            "id": 1373648176,
-            "node_id": "R_kgDOUeA1MA",
+            "id": 4,
+            "node_id": "REDACTED",
             "name": "REDACTED",
             "full_name": "REDACTED",
             "owner": {
               "login": "REDACTED",
-              "id": 159193111,
-              "node_id": "O_kgDOCX0YFw",
+              "id": 5,
+              "node_id": "REDACTED",
               "avatar_url": "REDACTED",
               "gravatar_id": "REDACTED",
               "url": "https://example.invalid/REDACTED",
@@ -339,7 +339,7 @@
             "git_commits_url": "https://example.invalid/REDACTED",
             "git_refs_url": "https://example.invalid/REDACTED",
             "git_tags_url": "https://example.invalid/REDACTED",
-            "git_url": "git://github.com/drasi-project/drasi-workgraph-dev.git",
+            "git_url": "https://example.invalid/REDACTED",
             "issue_comment_url": "https://example.invalid/REDACTED",
             "issue_events_url": "https://example.invalid/REDACTED",
             "issues_url": "https://example.invalid/REDACTED",
@@ -351,7 +351,7 @@
             "notifications_url": "https://example.invalid/REDACTED",
             "pulls_url": "https://example.invalid/REDACTED",
             "releases_url": "https://example.invalid/REDACTED",
-            "ssh_url": "git@github.com:drasi-project/drasi-workgraph-dev.git",
+            "ssh_url": "https://example.invalid/REDACTED",
             "stargazers_url": "https://example.invalid/REDACTED",
             "statuses_url": "https://example.invalid/REDACTED",
             "subscribers_url": "https://example.invalid/REDACTED",
@@ -367,8 +367,8 @@
           "sha": "e38c2167546e8daa0a34e0bcdcb8b0fc5e6f283e",
           "user": {
             "login": "REDACTED",
-            "id": 159193111,
-            "node_id": "O_kgDOCX0YFw",
+            "id": 5,
+            "node_id": "REDACTED",
             "avatar_url": "REDACTED",
             "gravatar_id": "REDACTED",
             "url": "https://example.invalid/REDACTED",
@@ -389,28 +389,28 @@
         },
         "_links": {
           "comments": {
-            "href": "https://api.github.com/repos/drasi-project/drasi-workgraph-dev/issues/362/comments"
+            "href": "https://example.invalid/REDACTED"
           },
           "commits": {
-            "href": "https://api.github.com/repos/drasi-project/drasi-workgraph-dev/pulls/362/commits"
+            "href": "https://example.invalid/REDACTED"
           },
           "statuses": {
-            "href": "https://api.github.com/repos/drasi-project/drasi-workgraph-dev/statuses/873788ae603e9f6ebb164441019d1954f772879c"
+            "href": "https://example.invalid/REDACTED"
           },
           "html": {
-            "href": "https://github.com/drasi-project/drasi-workgraph-dev/pull/362"
+            "href": "https://example.invalid/REDACTED"
           },
           "issue": {
-            "href": "https://api.github.com/repos/drasi-project/drasi-workgraph-dev/issues/362"
+            "href": "https://example.invalid/REDACTED"
           },
           "review_comments": {
-            "href": "https://api.github.com/repos/drasi-project/drasi-workgraph-dev/pulls/362/comments"
+            "href": "https://example.invalid/REDACTED"
           },
           "review_comment": {
-            "href": "https://api.github.com/repos/drasi-project/drasi-workgraph-dev/pulls/comments{/number}"
+            "href": "https://example.invalid/REDACTED"
           },
           "self": {
-            "href": "https://api.github.com/repos/drasi-project/drasi-workgraph-dev/pulls/362"
+            "href": "https://example.invalid/REDACTED"
           }
         },
         "author_association": "REDACTED",

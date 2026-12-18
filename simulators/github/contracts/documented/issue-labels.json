@@ -1,0 +1,30 @@
+{
+  "provenance": {
+    "source": "derived",
+    "from": "observed/issue.json",
+    "documentation": "https://docs.github.com/rest/issues/labels#list-labels-for-an-issue",
+    "note": "An issue's labels, each a `label`: the recorded issue's `labels`. A pull request is an issue, and the items of its `labels` have a label's fields (GitHub's `pull-request` schema); the recorded pull request has none, so the tests take the shape of its labels from here."
+  },
+  "request": {
+    "method": "GET",
+    "path": "repos/{owner}/{repo}/issues/{issue_number}/labels",
+    "query": ""
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": [
+      {
+        "id": 13110060589,
+        "node_id": "REDACTED",
+        "url": "https://example.invalid/REDACTED",
+        "name": "REDACTED",
+        "color": "0E8A16",
+        "default": false,
+        "description": "REDACTED",
+        "archived_at": null,
+        "archived_by": null
+      }
+    ]
+  }
+}

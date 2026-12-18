@@ -14,7 +14,7 @@ use axum::{
     Router,
 };
 use drasi_github_common::{reader::queries, webhook};
-use drasi_github_simulator::{Config, Simulator};
+use drasi_github_simulator::{AppConfig, Config, Simulator};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader},
@@ -235,6 +235,40 @@ async fn the_binary_prints_its_urls_first_and_serves_both_apis() {
         .output()
         .unwrap();
     assert!(!refused.status.success());
+    // An App key the fake can't sign with is refused, by the check and at
+    // start, with the reason rather than a panic.
+    std::fs::write(&path, r#"{"app": {"privateKeyPem": "not a key"}}"#).unwrap();
+    for args in [
+        vec!["--check-config", path.to_str().unwrap()],
+        vec![path.to_str().unwrap()],
+    ] {
+        let refused = std::process::Command::new(env!("CARGO_BIN_EXE_drasi-github-simulator"))
+            .args(&args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}: {error}");
+        assert!(error.contains("not a PEM private key"), "{args:?}: {error}");
+        assert!(refused.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_simulator_with_an_unusable_app_key_does_not_start() {
+    let config = Config {
+        app: Some(AppConfig {
+            id: 1,
+            private_key_path: None,
+            private_key_pem: Some("not a key".into()),
+            installations: Vec::new(),
+        }),
+        ..Config::default()
+    };
+    let error = Simulator::start(config).await.err().unwrap();
+    assert!(
+        format!("{error:#}").contains("not a PEM private key"),
+        "{error:#}"
+    );
 }
 
 #[tokio::test]
@@ -1167,4 +1201,277 @@ async fn a_restricted_installation_token_sees_only_its_repositories_links() {
         "a repository the token doesn't reach is not found"
     );
     assert_eq!(closing(widgets).await, json!([]));
+}
+
+/// The deliveries in the queue.
+async fn queued(client: &Client) -> Vec<Value> {
+    client.control("GET", "webhooks", json!({})).await["deliveries"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A label's name is percent-encoded in the path, `/` included. Removing a
+/// label the issue or pull request doesn't have is refused and queues
+/// nothing.
+#[tokio::test]
+async fn labels_are_removed_by_their_encoded_names_and_only_when_present() {
+    let receiver = Receiver::start().await;
+    let mut config = config(&receiver);
+    config.webhooks.truncate(1);
+    let simulator = Simulator::start(config).await.unwrap();
+    let client = Client::new(&simulator);
+    client
+        .control(
+            "POST",
+            "repos/acme/widgets/issues",
+            json!({"title": "Crash", "labels": ["good first issue", "area/ui", "bug"]}),
+        )
+        .await;
+    let pull = client
+        .control(
+            "POST",
+            "repos/acme/widgets/pulls",
+            json!({"title": "Fix", "labels": ["review/ready"]}),
+        )
+        .await["object"]["number"]
+        .as_u64()
+        .unwrap();
+    for (number, encoded, name, event) in [
+        (1, "good%20first%20issue", "good first issue", "issues"),
+        (1, "area%2Fui", "area/ui", "issues"),
+        (1, "BUG", "bug", "issues"),
+        (pull, "review%2Fready", "review/ready", "pull_request"),
+    ] {
+        let removed = client
+            .control(
+                "DELETE",
+                &format!("repos/acme/widgets/issues/{number}/labels/{encoded}"),
+                json!({}),
+            )
+            .await;
+        let left = removed["object"]["labels"].as_array().unwrap();
+        assert!(left.iter().all(|label| label["name"] != name), "{removed}");
+        let id = removed["deliveries"][0].as_u64().unwrap();
+        let delivery = queued(&client)
+            .await
+            .into_iter()
+            .find(|delivery| delivery["id"] == id)
+            .unwrap();
+        assert_eq!(
+            (&delivery["event"], &delivery["action"]),
+            (&json!(event), &json!("unlabeled"))
+        );
+        assert_eq!(delivery["payload"]["label"]["name"], name);
+    }
+    let (_, issue) = client.api("GET", "repos/acme/widgets/issues/1", None).await;
+    assert_eq!(issue["labels"], json!([]));
+    let before = queued(&client).await.len();
+    for path in [
+        "issues/1/labels/bug".to_owned(),
+        "issues/1/labels/never".to_owned(),
+        format!("issues/{pull}/labels/bug"),
+    ] {
+        let (status, answer) = client
+            .call(
+                "DELETE",
+                &format!("control/repos/acme/widgets/{path}"),
+                CONTROL,
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{path}: {answer}");
+    }
+    assert_eq!(
+        queued(&client).await.len(),
+        before,
+        "a refusal queues nothing"
+    );
+}
+
+/// A change refused for an invalid field makes nothing: no object, no
+/// number taken, no label and no delivery.
+#[tokio::test]
+async fn a_refused_issue_or_pull_request_is_not_made() {
+    let receiver = Receiver::start().await;
+    let simulator = Simulator::start(config(&receiver)).await.unwrap();
+    let client = Client::new(&simulator);
+    for (path, body) in [
+        ("issues", json!({"title": "Bad", "labels": ["bug", ""]})),
+        ("issues", json!({"title": "Bad", "labels": "bug"})),
+        (
+            "pulls",
+            json!({"title": "Bad", "labels": ["bug", {"color": "red"}]}),
+        ),
+        ("pulls", json!({"title": "Bad", "labels": [1]})),
+    ] {
+        let (status, answer) = client
+            .call(
+                "POST",
+                &format!("control/repos/acme/widgets/{path}"),
+                CONTROL,
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, 422, "{path}: {answer}");
+    }
+    let state = client.control("GET", "state", json!({})).await;
+    let repository = &state["github"]["repositories"]["acme/widgets"];
+    for objects in ["issues", "pulls", "labels"] {
+        assert_eq!(repository[objects], json!([]), "{objects}");
+    }
+    assert_eq!(state["webhooks"]["deliveries"], json!([]));
+    let issue = client
+        .control(
+            "POST",
+            "repos/acme/widgets/issues",
+            json!({"title": "Good"}),
+        )
+        .await;
+    assert_eq!(issue["object"]["number"], 1, "no number was taken");
+}
+
+/// What a change creates is its sender's, whoever the users are.
+#[tokio::test]
+async fn releases_and_milestones_are_made_by_their_sender() {
+    let config = Config::from_json(
+        &json!({
+            "users": [{"id": 5, "login": "hubot"}, {"id": 6, "login": "monalisa"}],
+            "tokens": {TOKEN: "hubot"},
+            "repositories": [{"fullName": "acme/widgets"}],
+            "webhooks": [{"url": "http://127.0.0.1:9/webhook", "secret": "s",
+                          "hook": {"repository": "acme/widgets", "hookId": 1}}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let simulator = Simulator::start(config).await.unwrap();
+    let client = Client::new(&simulator);
+    let milestone = client
+        .control(
+            "POST",
+            "repos/acme/widgets/milestones",
+            json!({"title": "v1"}),
+        )
+        .await;
+    let release = client
+        .control(
+            "POST",
+            "repos/acme/widgets/releases",
+            json!({"tag": "v1.0.0", "sender": "monalisa"}),
+        )
+        .await;
+    let (_, read_milestone) = client
+        .api("GET", "repos/acme/widgets/milestones/1", None)
+        .await;
+    let (_, read_release) = client
+        .api(
+            "GET",
+            &format!("repos/acme/widgets/releases/{}", release["object"]["id"]),
+            None,
+        )
+        .await;
+    let delivered = queued(&client).await;
+    let by_id = |answer: &Value| {
+        delivered
+            .iter()
+            .find(|delivery| delivery["id"] == answer["deliveries"][0])
+            .unwrap()["payload"]
+            .clone()
+    };
+    for (who, user) in [
+        (&milestone["object"]["creator"], ("hubot", 5)),
+        (&read_milestone["creator"], ("hubot", 5)),
+        (&by_id(&milestone)["milestone"]["creator"], ("hubot", 5)),
+        (&release["object"]["author"], ("monalisa", 6)),
+        (&read_release["author"], ("monalisa", 6)),
+        (&by_id(&release)["release"]["author"], ("monalisa", 6)),
+    ] {
+        assert_eq!(
+            (&who["login"], &who["id"]),
+            (&json!(user.0), &json!(user.1))
+        );
+    }
+}
+
+/// Delivering every pending delivery goes on past one that another request
+/// held, dropped or sent meanwhile, and names it as skipped.
+#[tokio::test]
+async fn delivering_all_skips_what_another_request_changed_meanwhile() {
+    // A receiver that answers each delivery only when the test lets it.
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let router = Router::new()
+        .route(
+            "/webhook",
+            post(
+                |State((arrived, gate)): State<(
+                    Arc<tokio::sync::Notify>,
+                    Arc<tokio::sync::Semaphore>,
+                )>| async move {
+                    arrived.notify_one();
+                    gate.acquire().await.unwrap().forget();
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state((arrived.clone(), gate.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/webhook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let config = Config::from_json(
+        &json!({
+            "repositories": [{"fullName": "acme/widgets"}],
+            "webhooks": [{"url": url, "secret": "s", "hook": {"repository": "acme/widgets", "hookId": 1}}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let simulator = Simulator::start(config).await.unwrap();
+    let client = Client::new(&simulator);
+    for title in ["One", "Two", "Three"] {
+        client
+            .control("POST", "repos/acme/widgets/issues", json!({"title": title}))
+            .await;
+    }
+    let all = tokio::spawn({
+        let (http, url) = (
+            client.http.clone(),
+            format!("{}control/webhooks/deliver", client.api),
+        );
+        async move {
+            let response = http.post(url).bearer_auth(CONTROL).send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, response.json::<Value>().await.unwrap())
+        }
+    });
+    // While the first is being sent, another request drops the second.
+    arrived.notified().await;
+    client.control("POST", "webhooks/2/drop", json!({})).await;
+    gate.add_permits(2);
+    let (status, answer) = all.await.unwrap();
+    assert_eq!(status, 200, "{answer}");
+    let sent: Vec<(&Value, &Value)> = answer["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|delivery| (&delivery["id"], &delivery["state"]))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (&json!(1), &json!("delivered")),
+            (&json!(3), &json!("delivered"))
+        ]
+    );
+    assert_eq!(answer["skipped"], json!([2]));
+    let states: Vec<Value> = queued(&client)
+        .await
+        .iter()
+        .map(|delivery| delivery["state"].clone())
+        .collect();
+    assert_eq!(
+        states,
+        [json!("delivered"), json!("dropped"), json!("delivered")]
+    );
 }

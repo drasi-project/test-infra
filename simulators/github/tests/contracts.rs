@@ -43,8 +43,9 @@ fn kind(value: &Value) -> &'static str {
 }
 
 /// Where `actual` departs from `recorded`: a field the recording lacks, or a
-/// value of another type. `null` fits any type either way, an item fits if
-/// it fits one recorded item, and the paths in `opaque` are not looked into.
+/// value of another type. `null` fits any type either way, and the paths in
+/// `opaque` are not looked into. An item fits if it fits one recorded item,
+/// so an array with items departs from a recorded array without any.
 fn departures(actual: &Value, recorded: &Value, path: &str, opaque: &[&str]) -> Vec<String> {
     if opaque.contains(&path) {
         return Vec::new();
@@ -61,21 +62,30 @@ fn departures(actual: &Value, recorded: &Value, path: &str, opaque: &[&str]) -> 
                 }
             })
             .collect(),
-        (Value::Array(actual), Value::Array(recorded)) => actual
-            .iter()
-            .flat_map(|item| {
-                let path = format!("{path}[]");
-                let mut tries = recorded
-                    .iter()
-                    .map(|expected| departures(item, expected, &path, opaque));
-                let first = tries.next().unwrap_or_default();
-                if first.is_empty() || tries.any(|found| found.is_empty()) {
+        (Value::Array(actual), Value::Array(recorded)) => {
+            let path = format!("{path}[]");
+            if recorded.is_empty() {
+                return if actual.is_empty() {
                     Vec::new()
                 } else {
-                    first
-                }
-            })
-            .collect(),
+                    vec![format!("{path} has items where the fixture has none")]
+                };
+            }
+            actual
+                .iter()
+                .flat_map(|item| {
+                    let mut tries = recorded
+                        .iter()
+                        .map(|expected| departures(item, expected, &path, opaque));
+                    let first = tries.next().unwrap_or_default();
+                    if first.is_empty() || tries.any(|found| found.is_empty()) {
+                        Vec::new()
+                    } else {
+                        first
+                    }
+                })
+                .collect()
+        }
         (actual, recorded) if kind(actual) == kind(recorded) => Vec::new(),
         (actual, recorded) => vec![format!(
             "{path} is {} where the fixture has {}",
@@ -86,19 +96,22 @@ fn departures(actual: &Value, recorded: &Value, path: &str, opaque: &[&str]) -> 
 }
 
 /// Whether `value` has field `path`: `a.b` is field `b` of object `a`, and
-/// `a[].b` field `b` of every item of array `a` (`[]` alone: of the value).
-/// A `null` on the way has every field below it.
+/// `a[].b` field `b` of every item of array `a`, which has at least one
+/// (`[]` alone: of the value). A field whose value is `null` is there, but
+/// stands in for the fields below it only where the path lets it: `a?.b`
+/// (`a?[].b` for an array).
 fn has(value: &Value, path: &str) -> bool {
     fn walk(value: &Value, segments: &[&str]) -> bool {
         let Some((first, rest)) = segments.split_first() else {
             return true;
         };
-        if value.is_null() {
-            return true;
-        }
-        let (key, each) = match first.strip_suffix("[]") {
-            Some(key) => (key, true),
+        let (first, each) = match first.strip_suffix("[]") {
+            Some(first) => (first, true),
             None => (*first, false),
+        };
+        let (key, nullable) = match first.strip_suffix('?') {
+            Some(key) => (key, true),
+            None => (first, false),
         };
         let Some(target) = (if key.is_empty() {
             Some(value)
@@ -108,12 +121,94 @@ fn has(value: &Value, path: &str) -> bool {
             return false;
         };
         match (each, target) {
+            (_, Value::Null) if each || !rest.is_empty() => nullable,
             (false, target) => walk(target, rest),
-            (true, Value::Array(items)) => items.iter().all(|item| walk(item, rest)),
-            (true, target) => target.is_null(),
+            (true, Value::Array(items)) => {
+                !items.is_empty() && items.iter().all(|item| walk(item, rest))
+            }
+            (true, _) => false,
         }
     }
     walk(value, &path.split('.').collect::<Vec<_>>())
+}
+
+/// GitHub's items for an array a recording has empty: the empty arrays at
+/// `path` (as [`has`] reads it, without the last `[]`) take the items at
+/// `from` in documented fixture `fixture` (`""`: its body).
+#[derive(Clone, Copy)]
+struct Items {
+    path: &'static str,
+    fixture: &'static str,
+    from: &'static str,
+}
+
+/// An issue's assignees: the recorded issue has none.
+const ASSIGNEES: Items = Items {
+    path: "assignees",
+    fixture: "assignees.json",
+    from: "",
+};
+/// A pull request's labels: the recorded pull request has none.
+const LABELS: Items = Items {
+    path: "labels",
+    fixture: "issue-labels.json",
+    from: "",
+};
+/// A commit's statuses: the recorded commit has none.
+const STATUSES: Items = Items {
+    path: "statuses",
+    fixture: "combined-status-success.json",
+    from: "statuses",
+};
+
+/// The body of fixture `name`, with `items` put in its empty arrays.
+fn recorded(name: &str, items: &[Items]) -> Value {
+    /// Puts `items` in the arrays at `segments`; answers how many.
+    fn fill(value: &mut Value, segments: &[&str], items: &[Value]) -> usize {
+        let Some((first, rest)) = segments.split_first() else {
+            let Value::Array(array) = value else {
+                return 0;
+            };
+            assert!(
+                array.is_empty(),
+                "the recording has items here: drop the documented ones"
+            );
+            array.extend_from_slice(items);
+            return 1;
+        };
+        let (key, each) = match first.strip_suffix("[]") {
+            Some(key) => (key, true),
+            None => (*first, false),
+        };
+        let target = if key.is_empty() {
+            Some(value)
+        } else {
+            value.get_mut(key)
+        };
+        match (each, target) {
+            (false, Some(target)) => fill(target, rest, items),
+            (true, Some(Value::Array(array))) => {
+                array.iter_mut().map(|item| fill(item, rest, items)).sum()
+            }
+            _ => 0,
+        }
+    }
+    let mut body = fixture(name)["response"]["body"].clone();
+    for documented in items {
+        let contract = fixture(documented.fixture);
+        let source = documented
+            .from
+            .split('.')
+            .filter(|key| !key.is_empty())
+            .fold(&contract["response"]["body"], |value, key| &value[key])
+            .as_array()
+            .filter(|source| !source.is_empty())
+            .unwrap_or_else(|| panic!("{}: no items at {:?}", documented.fixture, documented.from));
+        let path: Vec<&str> = documented.path.split('.').collect();
+        let filled = fill(&mut body, &path, source);
+        assert!(filled > 0, "{name}: no array at {}", documented.path);
+    }
+    body
 }
 
 /// What a client reads of an answer: `fields` must be in the answer and in
@@ -135,6 +230,12 @@ impl Reads<'_> {
 
 /// Checks an answer against fixture `name`.
 fn conforms(name: &str, status: u16, answer: &Value, reads: &Reads<'_>) {
+    conforms_with(name, &[], status, answer, reads);
+}
+
+/// Checks an answer against fixture `name`, with `items` put in its empty
+/// arrays.
+fn conforms_with(name: &str, items: &[Items], status: u16, answer: &Value, reads: &Reads<'_>) {
     let contract = fixture(name);
     let response = &contract["response"];
     assert_eq!(
@@ -142,7 +243,7 @@ fn conforms(name: &str, status: u16, answer: &Value, reads: &Reads<'_>) {
         response["status"].as_u64(),
         "{name}: status"
     );
-    let recorded = &response["body"];
+    let recorded = &recorded(name, items);
     let found = departures(answer, recorded, "$", reads.opaque);
     assert!(found.is_empty(), "{name}: {found:#?}\n{answer:#}");
     for field in reads.fields {
@@ -297,6 +398,9 @@ async fn the_objects_the_source_reads_match_github() {
     let pull = fake.open_pull_request(REPOSITORY, "Refactor", &author, "refactor", SHA);
     let pull_number = pull["number"].as_u64().unwrap();
     fake.label_pull_request(REPOSITORY, pull_number, "review");
+    fake.change_pull_request(REPOSITORY, pull_number, |pull| {
+        pull["requested_reviewers"] = json!([reviewer.json()]);
+    });
     fake.review(REPOSITORY, pull_number, &reviewer, "APPROVED");
     fake.check_run(REPOSITORY, SHA, "ci", "completed", Some("success"));
     fake.status(REPOSITORY, SHA, "lint", "success");
@@ -318,7 +422,7 @@ async fn the_objects_the_source_reads_match_github() {
         fixture_only: ISSUE_OPTIONAL,
         opaque: &[],
     };
-    conforms("issue.json", status, &answer, &reads);
+    conforms_with("issue.json", &[ASSIGNEES], status, &answer, &reads);
 
     let (status, answer) = api
         .get(&format!("repos/{REPOSITORY}/issues?state=all"))
@@ -330,7 +434,17 @@ async fn the_objects_the_source_reads_match_github() {
         fixture_only: &[],
         opaque: &[],
     };
-    conforms("issues-list.json", status, &answer, &reads);
+    let listed_assignees = Items {
+        path: "[].assignees",
+        ..ASSIGNEES
+    };
+    conforms_with(
+        "issues-list.json",
+        &[listed_assignees],
+        status,
+        &answer,
+        &reads,
+    );
     // The pull request is listed as GitHub lists one: with `pull_request`.
     assert!(answer
         .as_array()
@@ -350,7 +464,7 @@ async fn the_objects_the_source_reads_match_github() {
         fixture_only: &[],
         opaque: &[],
     };
-    conforms("pull.json", status, &answer, &reads);
+    conforms_with("pull.json", &[LABELS], status, &answer, &reads);
 
     let listed: Vec<String> = PULL_READS
         .iter()
@@ -362,14 +476,24 @@ async fn the_objects_the_source_reads_match_github() {
         fixture_only: &[],
         opaque: &[],
     };
+    let listed_labels = Items {
+        path: "[].labels",
+        ..LABELS
+    };
     let (status, answer) = api
         .get(&format!("repos/{REPOSITORY}/pulls?state=open"))
         .await;
-    conforms("pulls-list.json", status, &answer, &reads);
+    conforms_with("pulls-list.json", &[listed_labels], status, &answer, &reads);
     let (status, answer) = api
         .get(&format!("repos/{REPOSITORY}/commits/{SHA}/pulls"))
         .await;
-    conforms("commit-pulls.json", status, &answer, &reads);
+    conforms_with(
+        "commit-pulls.json",
+        &[listed_labels],
+        status,
+        &answer,
+        &reads,
+    );
 
     let (status, answer) = api
         .get(&format!("repos/{REPOSITORY}/pulls/{pull_number}/reviews"))
@@ -423,7 +547,7 @@ async fn the_objects_the_source_reads_match_github() {
         fixture_only: &[],
         opaque: &[],
     };
-    conforms("combined-status.json", status, &answer, &reads);
+    conforms_with("combined-status.json", &[STATUSES], status, &answer, &reads);
 
     let (status, answer) = api
         .get(&format!(
@@ -793,7 +917,7 @@ async fn the_graphs_objects_and_links_match_github() {
             "data.repository.issues.pageInfo.endCursor",
             "data.repository.issues.nodes[].number",
             "data.repository.issues.nodes[].fullDatabaseId",
-            "data.repository.issues.nodes[].parent.fullDatabaseId",
+            "data.repository.issues.nodes[].parent?.fullDatabaseId",
         ]),
     );
     let (status, answer) = graphql(queries::RELEASE_COMMIT, json!({"tag": "v1.0.0"})).await;
@@ -1080,8 +1204,6 @@ async fn the_reactions_requests_match_github() {
     );
 }
 
-/// The checks themselves: a departure, a missing read and a cursor are
-/// found.
 /// The recorder records the GraphQL documents the reader runs.
 #[test]
 fn the_recorder_runs_the_readers_queries() {
@@ -1099,9 +1221,12 @@ fn the_recorder_runs_the_readers_queries() {
     }
 }
 
+/// The checks themselves: a departure, a missing read and a cursor are
+/// found, and neither an empty array nor a `null` in a fixture lets an
+/// answer through unchecked.
 #[test]
 fn the_checks_find_what_they_look_for() {
-    let recorded = json!({"a": 1, "b": {"c": "x"}, "d": [{"e": true}], "n": null});
+    let recorded = json!({"a": 1, "b": {"c": "x"}, "d": [{"e": true}], "n": null, "l": []});
     assert!(departures(
         &json!({"a": 2, "b": {"c": "y"}, "d": [{"e": false}]}),
         &recorded,
@@ -1127,11 +1252,84 @@ fn the_checks_find_what_they_look_for() {
         departures(&json!({"d": [{"f": 1}]}), &recorded, "$", &[]),
         vec!["$.d[].f (a number) is not in the fixture".to_owned()]
     );
-    assert!(has(&recorded, "b.c") && has(&recorded, "d[].e") && has(&recorded, "n.x"));
+    // An item has nothing to fit in a recorded array without any.
+    assert_eq!(
+        departures(&json!({"l": [{"e": true}]}), &recorded, "$", &[]),
+        vec!["$.l[] has items where the fixture has none".to_owned()]
+    );
+    assert!(departures(&json!({"l": [], "d": []}), &recorded, "$", &[]).is_empty());
+    assert!(has(&recorded, "b.c") && has(&recorded, "d[].e") && has(&recorded, "n"));
     assert!(!has(&recorded, "b.d") && !has(&recorded, "d[].f"));
-    assert!(has(&json!([{"id": 1}]), "[].id"));
+    // A read through an array needs an item, and one through `null` a `?`.
+    assert!(has(&json!([{"id": 1}]), "[].id") && !has(&json!([]), "[].id"));
+    assert!(!has(&recorded, "l[].e") && !has(&recorded, "n.x"));
+    assert!(has(&recorded, "n?.x") && has(&recorded, "b?.c") && !has(&recorded, "b?.d"));
+    assert!(!has(&json!({"user": null}), "user.login"));
     assert_eq!(
         relations(r#"<https://x/y?per_page=2&cursor=v1_9>; rel="next""#),
         (vec!["next".to_owned()], true)
     );
+}
+
+/// The documented items of the arrays the recordings have empty check the
+/// fake's: an item of GitHub's shape fits them, and one with another field,
+/// a field of another type, or without a field a client reads does not.
+#[test]
+fn documented_items_check_what_the_recordings_have_none_of() {
+    for (name, items, item) in [
+        (
+            "issue.json",
+            ASSIGNEES,
+            json!({"id": 7, "login": "octocat", "type": "User", "node_id": "U_7",
+                   "html_url": "https://github.test/octocat"}),
+        ),
+        (
+            "pull.json",
+            LABELS,
+            json!({"id": 9, "node_id": "LA_9", "name": "bug", "color": "ededed", "default": false,
+                   "description": null, "url": "http://api.test/repos/acme/widgets/labels/bug"}),
+        ),
+        (
+            "combined-status.json",
+            STATUSES,
+            json!({"id": 3, "context": "lint", "state": "success"}),
+        ),
+    ] {
+        let answer = |item: Value| {
+            let mut answer = json!({});
+            answer[items.path] = json!([item]);
+            answer
+        };
+        let recording = &fixture(name)["response"]["body"];
+        let filled = recorded(name, &[items]);
+        let read = format!("{}[].id", items.path);
+        // The recording alone checks nothing: any item departs from it.
+        assert!(!departures(&answer(item.clone()), recording, "$", &[]).is_empty());
+        assert!(!has(recording, &read), "{name}");
+        assert!(
+            departures(&answer(item.clone()), &filled, "$", &[]).is_empty(),
+            "{name}"
+        );
+        assert!(has(&filled, &read), "{name}");
+        let mut extra = item.clone();
+        extra["nickname"] = "x".into();
+        let mut retyped = item.clone();
+        retyped["id"] = "7".into();
+        for departing in [extra, retyped] {
+            let found = departures(&answer(departing), &filled, "$", &[]);
+            assert!(!found.is_empty(), "{name}");
+        }
+        let mut lacking = item.clone();
+        lacking.as_object_mut().unwrap().remove("id");
+        assert!(!has(&answer(lacking), &read), "{name}");
+    }
+    // A list's items get them too.
+    let listed = Items {
+        path: "[].labels",
+        ..LABELS
+    };
+    assert!(has(
+        &recorded("pulls-list.json", &[listed]),
+        "[].labels[].name"
+    ));
 }

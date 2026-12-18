@@ -71,6 +71,8 @@ The REST shapes of `pull-review-comments.json`, `milestones.json`,
 description. A GraphQL answer's shape is the query's selection set; its
 fixtures add GitHub's conventions: `fullDatabaseId` is a `BigInt` sent as a
 string, and a missing object is `null` with a `NOT_FOUND` error in a `200`.
+The closing-issue connections include `pageInfo.hasNextPage` and
+`pageInfo.endCursor`, matching the reader's paginated selection sets.
 
 ## What the tests check
 

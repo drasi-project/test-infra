@@ -751,6 +751,8 @@ async fn the_graphs_objects_and_links_match_github() {
         &answer,
         &reads(&[
             "data.repository.pullRequest.fullDatabaseId",
+            "data.repository.pullRequest.closingIssuesReferences.pageInfo.hasNextPage",
+            "data.repository.pullRequest.closingIssuesReferences.pageInfo.endCursor",
             "data.repository.pullRequest.closingIssuesReferences.nodes[].fullDatabaseId",
         ]),
     );
@@ -776,6 +778,8 @@ async fn the_graphs_objects_and_links_match_github() {
             "data.repository.pullRequests.nodes[].number",
             "data.repository.pullRequests.nodes[].fullDatabaseId",
             "data.repository.pullRequests.nodes[].reviewThreads.totalCount",
+            "data.repository.pullRequests.nodes[].closingIssuesReferences.pageInfo.hasNextPage",
+            "data.repository.pullRequests.nodes[].closingIssuesReferences.pageInfo.endCursor",
             "data.repository.pullRequests.nodes[].closingIssuesReferences.nodes[].fullDatabaseId",
         ]),
     );

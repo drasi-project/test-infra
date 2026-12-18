@@ -52,12 +52,12 @@ const operations = {
 const graphqlOperations = {
   "graphql-closing-issues.json": [
     "ClosingIssues",
-    "query ClosingIssues($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { fullDatabaseId closingIssuesReferences(first: 100) { nodes { fullDatabaseId } } } } }",
+    "query ClosingIssues($owner: String!, $name: String!, $number: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { fullDatabaseId closingIssuesReferences(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { fullDatabaseId } } } } }",
     { number: "{pull}" },
   ],
   "graphql-open-pull-request-links.json": [
     "OpenPullRequestLinks",
-    "query OpenPullRequestLinks($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 50, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { number fullDatabaseId reviewThreads { totalCount } closingIssuesReferences(first: 25) { nodes { fullDatabaseId } } } } } }",
+    "query OpenPullRequestLinks($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 50, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { number fullDatabaseId reviewThreads { totalCount } closingIssuesReferences(first: 25) { pageInfo { hasNextPage endCursor } nodes { fullDatabaseId } } } } } }",
     {},
   ],
   "graphql-open-issue-parents.json": [

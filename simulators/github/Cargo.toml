@@ -20,8 +20,8 @@ name = "drasi-github-simulator"
 path = "src/main.rs"
 
 [dependencies]
-drasi-github-common = { git = "https://github.com/drasi-project/drasi-core.git", rev = "bf1dee82f3adc829c1c23872fc0b1b894dfe13da", features = ["test-support"] }
-drasi-http-common = { git = "https://github.com/drasi-project/drasi-core.git", rev = "bf1dee82f3adc829c1c23872fc0b1b894dfe13da", features = ["client"] }
+drasi-github-common = { git = "https://github.com/drasi-project/drasi-core.git", rev = "960670073e6a02d051ea508e0f8a9bc7ba91b23c", features = ["test-support"] }
+drasi-http-common = { git = "https://github.com/drasi-project/drasi-core.git", rev = "960670073e6a02d051ea508e0f8a9bc7ba91b23c", features = ["client"] }
 anyhow = "1"
 axum = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

@@ -19,6 +19,10 @@
           "pullRequest": {
             "fullDatabaseId": "2156748309",
             "closingIssuesReferences": {
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": "Y3Vyc29yOnYyOpHOgJ2XFQ=="
+              },
               "nodes": [
                 {
                   "fullDatabaseId": "2715478307"

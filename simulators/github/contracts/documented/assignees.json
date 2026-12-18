@@ -1,0 +1,61 @@
+{
+  "provenance": {
+    "source": "derived",
+    "from": "observed/pull.json",
+    "documentation": "https://docs.github.com/rest/issues/assignees#list-assignees",
+    "note": "A repository's assignees, each a `simple-user`: the recorded pull request's `assignees`, a user and a bot. An issue's `assignees` are `simple-user`s too (GitHub's `issue` schema) and the recorded issue has none, so the tests take the shape of its assignees from here."
+  },
+  "request": {
+    "method": "GET",
+    "path": "repos/{owner}/{repo}/assignees",
+    "query": ""
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": [
+      {
+        "login": "REDACTED",
+        "id": 1,
+        "node_id": "REDACTED",
+        "avatar_url": "REDACTED",
+        "gravatar_id": "REDACTED",
+        "url": "https://example.invalid/REDACTED",
+        "html_url": "https://example.invalid/REDACTED",
+        "followers_url": "https://example.invalid/REDACTED",
+        "following_url": "https://example.invalid/REDACTED",
+        "gists_url": "https://example.invalid/REDACTED",
+        "starred_url": "https://example.invalid/REDACTED",
+        "subscriptions_url": "https://example.invalid/REDACTED",
+        "organizations_url": "https://example.invalid/REDACTED",
+        "repos_url": "https://example.invalid/REDACTED",
+        "events_url": "https://example.invalid/REDACTED",
+        "received_events_url": "https://example.invalid/REDACTED",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": true
+      },
+      {
+        "login": "REDACTED",
+        "id": 2,
+        "node_id": "REDACTED",
+        "avatar_url": "REDACTED",
+        "gravatar_id": "REDACTED",
+        "url": "https://example.invalid/REDACTED",
+        "html_url": "https://example.invalid/REDACTED",
+        "followers_url": "https://example.invalid/REDACTED",
+        "following_url": "https://example.invalid/REDACTED",
+        "gists_url": "https://example.invalid/REDACTED",
+        "starred_url": "https://example.invalid/REDACTED",
+        "subscriptions_url": "https://example.invalid/REDACTED",
+        "organizations_url": "https://example.invalid/REDACTED",
+        "repos_url": "https://example.invalid/REDACTED",
+        "events_url": "https://example.invalid/REDACTED",
+        "received_events_url": "https://example.invalid/REDACTED",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      }
+    ]
+  }
+}

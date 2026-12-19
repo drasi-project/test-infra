@@ -602,8 +602,9 @@ object is `404`. A refused change makes nothing and queues nothing.
 
 Paths are under `/control/repos/{owner}/{repo}/`. Every body may name its
 `sender`: the login of a configured user, by default the first; it is the
-event's `sender` and the author of what it creates (but not a workflow run's
-`actor`; see [Limits](#limits)).
+event's `sender` and the author of what it creates. For workflow runs, `actor`
+can name a different configured user; changing a run's sender alone does not
+change its actor.
 
 | Request | Queues |
 |---|---|
@@ -681,7 +682,7 @@ nothing is queued.
 | | `state` | string | no | | `open` or `closed`; a merged one stays closed. |
 | | `merged` | `true` | no | | Merges: closed, `merged`, `merged_at`, `merge_commit_sha`. |
 | `POST pulls/{number}/reviews` | `state` | string | yes | | `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`, in either case. The delivery spells it in lowercase, as GitHub's do. |
-| | `body` | string | no | | |
+| | `body` | string | no | | The text in the control response, REST API and delivery. |
 
 #### Checks, statuses and workflow runs
 
@@ -697,8 +698,17 @@ nothing is queued.
 | `POST runs` | `workflow` | string | yes | | The workflow's name, such as `ci.yml`. |
 | | `id` | integer | no | a new ID | |
 | | `headSha` | string | no | a new SHA | |
+| | `actor` | string | no | the sender | The login of a configured user. |
+| | `branch` | string | no | the repository's default branch | The run's `head_branch`. |
 | | `status`, `conclusion` | string | no | `completed` | As for check runs: a completed run needs a `conclusion`. |
 | `PATCH runs/{id}` | `status`, `conclusion` | string | no | `completed` | As for check runs: a completed run needs a `conclusion`. |
+| | `actor` | string | no | unchanged | The login of a configured user. |
+| | `branch` | string | no | unchanged | The run's `head_branch`. |
+
+Updating a run keeps its other fields, including dispatch metadata, creation
+time and triggering actor. `actor` and `branch` must be nonempty strings when
+provided; an unknown actor is refused without changing the run or queuing a
+delivery.
 
 #### Milestones, review comments and releases
 
@@ -1241,12 +1251,3 @@ the follow-ups.
   its merge fields.
 - Times are the simulator's clock; there is no way to move it.
 - A restart loses everything; a test starts a new simulator.
-- A review made through the control API has its `body` only in its
-  `pull_request_review` delivery; the REST API answers the review with an
-  empty `body`.
-- A workflow run made through the control API has octocat (id 1) as its
-  `actor`, whatever its `sender`. `PATCH runs/{id}` rebuilds the run from its
-  ID, name and head SHA, so its other fields go back to a new run's: `event`
-  is `push`, `head_branch` is `main`, `created_at` is now and `actor` is
-  octocat, and a dispatched run loses its `path`, `url`, `run_started_at`
-  and `triggering_actor`.

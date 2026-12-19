@@ -526,6 +526,236 @@ async fn every_event_the_github_source_handles_can_be_produced() {
     assert_eq!(runs["check_runs"][0]["conclusion"], "success");
 }
 
+#[tokio::test]
+async fn workflow_runs_use_configured_actors_and_branches() {
+    let receiver = Receiver::start().await;
+    let simulator = Simulator::start(config(&receiver)).await.unwrap();
+    let client = Client::new(&simulator);
+    let default = client
+        .control(
+            "POST",
+            "repos/acme/widgets/runs",
+            json!({"workflow": "ci.yml", "status": "queued", "sender": "reviewer"}),
+        )
+        .await["object"]
+        .clone();
+    assert_eq!(default["actor"]["login"], "reviewer");
+    assert_eq!(default["actor"]["id"], 2);
+    assert_eq!(default["head_branch"], "trunk");
+    let created = client
+        .control(
+            "POST",
+            "repos/acme/widgets/runs",
+            json!({"workflow": "ci.yml", "status": "queued", "sender": "reviewer",
+                   "actor": "octocat", "branch": "feature"}),
+        )
+        .await["object"]
+        .clone();
+    assert_eq!(created["actor"]["login"], "octocat");
+    assert_eq!(created["head_branch"], "feature");
+    let path = format!("repos/acme/widgets/runs/{}", created["id"]);
+    let updated = client
+        .control(
+            "PATCH",
+            &path,
+            json!({"status": "in_progress", "actor": "reviewer", "branch": "fix"}),
+        )
+        .await["object"]
+        .clone();
+    assert_eq!(updated["actor"]["login"], "reviewer");
+    assert_eq!(updated["actor"]["id"], 2);
+    assert_eq!(updated["head_branch"], "fix");
+    let completed = client
+        .control(
+            "PATCH",
+            &path,
+            json!({"status": "completed", "conclusion": "failure"}),
+        )
+        .await["object"]
+        .clone();
+    let mut expected = updated.clone();
+    expected["status"] = "completed".into();
+    expected["conclusion"] = "failure".into();
+    expected["updated_at"] = completed["updated_at"].clone();
+    assert_eq!(completed, expected);
+    for run in [&default, &completed] {
+        let (status, read) = client
+            .api(
+                "GET",
+                &format!("repos/acme/widgets/actions/runs/{}", run["id"]),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(read, *run);
+    }
+    client.control("POST", "webhooks/deliver", json!({})).await;
+    let received: Vec<Received> = receiver
+        .received()
+        .into_iter()
+        .filter(|delivery| delivery.hook == "7")
+        .collect();
+    assert_eq!(received.len(), 4);
+    for (delivery, (run, action, sender)) in received.iter().zip([
+        (&default, "requested", "reviewer"),
+        (&created, "requested", "reviewer"),
+        (&updated, "in_progress", "octocat"),
+        (&completed, "completed", "octocat"),
+    ]) {
+        assert!(verified(delivery));
+        assert_eq!(delivery.event, "workflow_run");
+        let payload = delivery.payload();
+        assert_eq!(payload["action"], action);
+        assert_eq!(payload["workflow_run"], *run);
+        assert_eq!(payload["sender"]["login"], sender);
+    }
+}
+
+#[tokio::test]
+async fn dispatched_run_updates_preserve_metadata_and_refuse_invalid_changes() {
+    let receiver = Receiver::start().await;
+    let simulator = Simulator::start(config(&receiver)).await.unwrap();
+    let client = Client::new(&simulator);
+    let (status, dispatch) = client
+        .api(
+            "POST",
+            "repos/acme/widgets/actions/workflows/ci.yml/dispatches",
+            Some(json!({"ref": "feature", "return_run_details": true})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let id = dispatch["workflow_run_id"].as_u64().unwrap();
+    let api_path = format!("repos/acme/widgets/actions/runs/{id}");
+    let (status, before) = client.api("GET", &api_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(before["event"], "workflow_dispatch");
+    assert_eq!(before["head_branch"], "feature");
+    for field in ["path", "url", "run_started_at", "triggering_actor"] {
+        assert!(!before[field].is_null(), "{field}: {before}");
+    }
+    let path = format!("repos/acme/widgets/runs/{id}");
+    let queue = client.control("GET", "webhooks", json!({})).await;
+    for invalid in [
+        json!({"actor": "unknown"}),
+        json!({"actor": ""}),
+        json!({"actor": 2}),
+        json!({"branch": ""}),
+        json!({"branch": null}),
+    ] {
+        for (method, target) in [
+            ("POST", "repos/acme/widgets/runs"),
+            ("PATCH", path.as_str()),
+        ] {
+            let mut body = invalid.clone();
+            body["workflow"] = "ci.yml".into();
+            body["status"] = "in_progress".into();
+            let (status, refused) = client
+                .call(method, &format!("control/{target}"), CONTROL, Some(body))
+                .await;
+            assert_eq!(status, 422, "{method} {invalid}: {refused}");
+        }
+    }
+    let (status, read) = client.api("GET", &api_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(read, before);
+    assert_eq!(
+        simulator.fake().snapshot()["repositories"]["acme/widgets"]["runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(client.control("GET", "webhooks", json!({})).await, queue);
+    let completed = client
+        .control(
+            "PATCH",
+            &path,
+            json!({"status": "completed", "conclusion": "success", "sender": "reviewer"}),
+        )
+        .await["object"]
+        .clone();
+    let mut expected = before;
+    expected["status"] = "completed".into();
+    expected["conclusion"] = "success".into();
+    expected["updated_at"] = completed["updated_at"].clone();
+    assert_eq!(completed, expected);
+    let (status, read) = client.api("GET", &api_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(read, completed);
+    let (status, _) = client
+        .call(
+            "PATCH",
+            "control/repos/acme/widgets/runs/999999",
+            CONTROL,
+            Some(json!({"status": "completed", "conclusion": "success"})),
+        )
+        .await;
+    assert_eq!(status, 404);
+    client.control("POST", "webhooks/deliver", json!({})).await;
+    let completed_deliveries: Vec<Received> = receiver
+        .received()
+        .into_iter()
+        .filter(|delivery| delivery.payload()["action"] == "completed")
+        .collect();
+    assert_eq!(completed_deliveries.len(), 2);
+    for delivery in completed_deliveries {
+        assert!(verified(&delivery));
+        let payload = delivery.payload();
+        assert_eq!(payload["workflow_run"], completed);
+        assert_eq!(payload["sender"]["login"], "reviewer");
+    }
+}
+
+#[tokio::test]
+async fn review_bodies_agree_in_control_rest_and_webhooks() {
+    let receiver = Receiver::start().await;
+    let simulator = Simulator::start(config(&receiver)).await.unwrap();
+    let client = Client::new(&simulator);
+    let pull = client
+        .control("POST", "repos/acme/widgets/pulls", json!({"title": "Fix"}))
+        .await["object"]
+        .clone();
+    let path = format!("repos/acme/widgets/pulls/{}/reviews", pull["number"]);
+    let mut expected = Vec::new();
+    for (state, body) in [
+        ("APPROVED", Some("Looks good.\nShip it.")),
+        ("CHANGES_REQUESTED", Some("")),
+        ("COMMENTED", None),
+    ] {
+        let mut request = json!({"state": state, "sender": "reviewer"});
+        if let Some(body) = body {
+            request["body"] = body.into();
+        }
+        let review = client.control("POST", &path, request).await["object"].clone();
+        assert_eq!(review["body"], body.unwrap_or(""));
+        assert_eq!(review["state"], state);
+        assert_eq!(review["user"]["login"], "reviewer");
+        expected.push(review);
+    }
+    let (status, read) = client.api("GET", &path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(read, json!(expected));
+    client.control("POST", "webhooks/deliver", json!({})).await;
+    let received: Vec<Received> = receiver
+        .received()
+        .into_iter()
+        .filter(|delivery| delivery.hook == "7" && delivery.event == "pull_request_review")
+        .collect();
+    assert_eq!(received.len(), expected.len());
+    for (delivery, mut review) in received.iter().zip(expected) {
+        assert!(verified(delivery));
+        review["state"] = review["state"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .into();
+        let payload = delivery.payload();
+        assert_eq!(payload["review"], review);
+        assert_eq!(payload["action"], "submitted");
+        assert_eq!(payload["sender"]["login"], "reviewer");
+    }
+}
+
 /// A GraphQL operation of the reader's, against the simulator.
 async fn graphql(client: &Client, (operation, query): (&str, &str), variables: Value) -> Value {
     let mut variables = variables;

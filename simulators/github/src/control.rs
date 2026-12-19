@@ -886,12 +886,21 @@ async fn scenario(
                 return Err(invalid("state is APPROVED, CHANGES_REQUESTED or COMMENTED"));
             }
             let review = fake.review(repository, number, &who, &state);
+            let review = fake
+                .change_review(
+                    repository,
+                    number,
+                    review["id"].as_u64().unwrap_or_default(),
+                    |review| {
+                        if let Some(text) = body["body"].as_str() {
+                            review["body"] = text.into();
+                        }
+                    },
+                )
+                .ok_or_else(|| missing("review"))?;
             // Webhooks spell the state in lowercase.
             let mut submitted = review.clone();
             submitted["state"] = state.to_ascii_lowercase().into();
-            if let Some(text) = body["body"].as_str() {
-                submitted["body"] = text.into();
-            }
             let deliveries = emit(
                 "pull_request_review",
                 Some("submitted"),
@@ -937,6 +946,16 @@ async fn scenario(
         }
         ("POST", ["runs"]) => {
             let status = outcome(body)?;
+            let actor = run_actor(shared, body)?.unwrap_or_else(|| who.clone());
+            let branch = body
+                .get("branch")
+                .map(|_| text(body, "branch"))
+                .transpose()?
+                .map(str::to_owned)
+                .or_else(|| {
+                    fake.repository(repository)
+                        .and_then(|repo| repo["default_branch"].as_str().map(str::to_owned))
+                });
             let run = fake.workflow_run(
                 repository,
                 body["id"].as_u64(),
@@ -948,21 +967,38 @@ async fn scenario(
                 status,
                 body["conclusion"].as_str(),
             );
+            let run = fake
+                .change_run(repository, run["id"].as_u64().unwrap_or_default(), |run| {
+                    run["actor"] = actor.json();
+                    if let Some(branch) = branch {
+                        run["head_branch"] = branch.into();
+                    }
+                })
+                .ok_or_else(|| missing("run"))?;
             let deliveries = run_event(&emit, &run, status).await;
             created(run, deliveries)
         }
         ("PATCH", ["runs", id]) => {
             let id = number(id, "run")?;
-            let before = fake.run(repository, id).ok_or_else(|| missing("run"))?;
+            fake.run(repository, id).ok_or_else(|| missing("run"))?;
             let status = outcome(body)?;
-            let run = fake.workflow_run(
-                repository,
-                Some(id),
-                before["name"].as_str().unwrap_or("workflow"),
-                before["head_sha"].as_str().unwrap_or_default(),
-                status,
-                body["conclusion"].as_str(),
-            );
+            let actor = run_actor(shared, body)?;
+            let branch = body
+                .get("branch")
+                .map(|_| text(body, "branch"))
+                .transpose()?;
+            let run = fake
+                .change_run(repository, id, |run| {
+                    run["status"] = status.into();
+                    run["conclusion"] = json!(body["conclusion"].as_str());
+                    if let Some(actor) = actor {
+                        run["actor"] = actor.json();
+                    }
+                    if let Some(branch) = branch {
+                        run["head_branch"] = branch.into();
+                    }
+                })
+                .ok_or_else(|| missing("run"))?;
             let deliveries = run_event(&emit, &run, status).await;
             changed(run, deliveries)
         }
@@ -1366,6 +1402,19 @@ fn edits(before: &Value, after: &Value) -> Value {
         }
     }
     Value::Object(changes)
+}
+
+fn run_actor(shared: &Shared, body: &Value) -> Result<Option<User>, Problem> {
+    body.get("actor")
+        .map(|_| {
+            let login = text(body, "actor")?;
+            shared
+                .config
+                .user(login)
+                .cloned()
+                .ok_or_else(|| invalid(format!("no user {login}")))
+        })
+        .transpose()
 }
 
 /// A check or run outcome: `status`, with a `conclusion` once completed.

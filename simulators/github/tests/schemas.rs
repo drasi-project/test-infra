@@ -497,7 +497,10 @@ async fn every_control_request_and_answer_fits_the_openapi_document() {
         .call(
             "POST",
             &format!("{repo}/runs"),
-            Some(json!({"workflow": "ci.yml", "headSha": head, "status": "in_progress"})),
+            Some(
+                json!({"workflow": "ci.yml", "headSha": head, "status": "in_progress",
+                        "actor": "hubot", "branch": "feature"}),
+            ),
         )
         .await;
     let run = id(&run);
@@ -505,7 +508,8 @@ async fn every_control_request_and_answer_fits_the_openapi_document() {
         .call(
             "PATCH",
             &format!("{repo}/runs/{run}"),
-            Some(json!({"status": "completed", "conclusion": "failure"})),
+            Some(json!({"status": "completed", "conclusion": "failure",
+                        "actor": "octocat", "branch": "fix"})),
         )
         .await;
     control

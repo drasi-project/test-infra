@@ -4207,7 +4207,8 @@
             "description": "The review's state, in either case."
           },
           "body": {
-            "type": "string"
+            "type": "string",
+            "description": "The review text in the control response, REST API and webhook delivery."
           },
           "sender": {
             "type": "string",
@@ -4309,6 +4310,16 @@
           "headSha": {
             "type": "string"
           },
+          "actor": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The login of a configured user; by default the sender."
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The run's head branch; by default the repository's default branch."
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -4339,7 +4350,18 @@
       },
       "RunUpdate": {
         "type": "object",
+        "description": "Changes the run in place, keeping its other fields, including dispatch metadata.",
         "properties": {
+          "actor": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The login of a configured user; unchanged when omitted, even if the sender changes."
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The run's head branch; unchanged when omitted."
+          },
           "status": {
             "type": "string",
             "enum": [

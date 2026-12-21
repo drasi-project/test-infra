@@ -63,8 +63,9 @@ use both roles**, even before the login steps. Do not use this for scheduled run
    the recovery driver with this branch's metrics collector. The publisher stays
    on `drasi-kusto-results`. See `Runs.Config.benchmark_sha` for the driver revision.
 
-   Approve once. The job uses `http_standard`, both queries and no tracing;
-   other inputs are ignored. It stages privately, restores,
+   Approve once. The job uses `http_standard` and both queries; add
+   `-f kusto_tracing=0.01` (or `0.1`, `1.0`) to also sample server traces into `Spans`.
+   Other inputs are ignored. It stages privately, restores,
    publishes and verifies counts, then reports the original benchmark exit code.
    No Azure VM is created. Check `Runs | where RunId == "<numeric run ID>"` and
    `ReactionResults | where RunKey startswith "<numeric run ID>."` in ADX.

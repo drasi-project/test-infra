@@ -42,6 +42,11 @@ on:
         type: string
         required: false
         default: ""
+      kusto_tracing:
+        description: "Kusto smoke test: fraction of server traces to sample and publish to the Spans table. Traced runs are left out of trends."
+        type: choice
+        options: ["off", "0.01", "0.1", "1.0"]
+        default: "off"
       # --- Variants (one checkbox each; GitHub renders booleans as checkboxes) ---
       drasi_lib:
         description: "drasi_lib (embedded, in-process)"
@@ -151,7 +156,7 @@ permissions:
   contents: read
 
 jobs:
-  # TEMPORARY: remove this job, its three inputs and select-variants guard after verification.
+  # TEMPORARY: remove this job, its four inputs and select-variants guard after verification.
   kusto-test:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.kusto_test &&
@@ -261,6 +266,10 @@ jobs:
           ARTIFACTS_DIR: ${{ runner.temp }}/suite/http_standard
           WORK_DIR: ${{ runner.temp }}/ci_work
           QUERIES: building-comfort building-comfort-floor-agg
+          # Read by server_metrics.sh, which both drivers use for tracing.
+          KUSTO_TRACING: ${{ inputs.kusto_tracing || 'off' }}
+          SERVER_TRACING: ${{ (inputs.kusto_tracing || 'off') != 'off' && 'on' || 'off' }}
+          TRACE_SAMPLE_RATIO: ${{ (inputs.kusto_tracing || 'off') != 'off' && inputs.kusto_tracing || '' }}
         run: |
           umask 077
           unset GITHUB_STEP_SUMMARY
@@ -268,7 +277,7 @@ jobs:
           start=$(date -u +%FT%TZ)
           code=0
           driver="$GITHUB_WORKSPACE/$BENCHMARK_ROOT/e2e-test-framework/examples/building_comfort"
-          # Recovery drivers without native metrics hooks need an external collector.
+          # Recovery drivers without native metrics or tracing hooks need an external collector.
           if [[ "$BENCHMARK_ROOT" == recovery-infra ]]; then
             source e2e-test-framework/examples/server_metrics/server_metrics.sh
             config="$driver/dynamic/base/drasi_server.empty.yaml"
@@ -276,11 +285,16 @@ jobs:
             jq -n '(env.QUERIES|split(" ")) as $ids | {queries:$ids, expected_reaction_ids:$ids}' > "$ARTIFACTS_DIR/effective-config.json"
             sm_init "$ARTIFACTS_DIR" "$RUNNER_TEMP" 8090
             sm_apply_telemetry_switch "$config"
+            st_init "$ARTIFACTS_DIR" "$RUNNER_TEMP"
+            st_apply_tracing "$config"
+            st_start  # The receiver must listen before the server's first export.
             sm_start --scenario building_comfort --variant "$VARIANT" --server-bin "$DRASI_SERVER_BIN" \
-              --server-ref "$DRASI_SERVER_REF" --core-ref "$TEST_CORE_REF" --repo-root "$GITHUB_WORKSPACE/$BENCHMARK_ROOT"
+              --server-ref "$DRASI_SERVER_REF" --core-ref "$TEST_CORE_REF" --repo-root "$GITHUB_WORKSPACE/$BENCHMARK_ROOT" \
+              --config "tracing=$ST_TRACING" --config "trace_sample_ratio=$ST_RATIO"
           fi
           bash "$driver/run_variant.sh" >"$RUNNER_TEMP/benchmark.log" 2>&1 || code=$?
           if [[ "$BENCHMARK_ROOT" == recovery-infra ]]; then
+            st_stop >> "$RUNNER_TEMP/benchmark.log" 2>&1
             sm_stop
             sm_summarize "$ARTIFACTS_DIR/test_data_cache" >> "$RUNNER_TEMP/benchmark.log" 2>&1
           fi
@@ -294,7 +308,7 @@ jobs:
             run_id:env.GITHUB_RUN_ID, run_attempt:(env.GITHUB_RUN_ATTEMPT|tonumber),
             run_url:"\(env.GITHUB_SERVER_URL)/\(env.GITHUB_REPOSITORY)/actions/runs/\(env.GITHUB_RUN_ID)",
             vm_size:env.VM_SIZE, perf_profile:"github-hosted", variants:[env.VARIANT],
-            queries:(env.QUERIES|split(" ")), inputs:{tracing:"off",
+            queries:(env.QUERIES|split(" ")), inputs:{tracing:(env.KUSTO_TRACING // "off"),
               benchmark_sha:env.BENCHMARK_SHA, test_service_core_ref:env.TEST_CORE_REF, test_service_core_sha:env.CORE_SHA,
               drasi_server_ref:env.DRASI_SERVER_REF}
           }' > "$RUNNER_TEMP/labels.json"

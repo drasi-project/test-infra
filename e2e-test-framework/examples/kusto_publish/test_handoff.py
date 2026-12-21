@@ -306,13 +306,13 @@ class WorkflowTests(unittest.TestCase):
                         GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="drasi-project/test-infra",
                         GITHUB_EVENT_NAME="workflow_dispatch", VM_SIZE=VM)
 
-    def test_recovery_smoke_uses_matching_driver_and_keeps_failure_evidence(self):
+    def recovery_smoke(self, driver_script, **env):
         step = next(s for s in self.smoke["steps"] if s.get("name") == "Run private Building Comfort test")
         driver = self.root / "recovery-infra/e2e-test-framework/examples/building_comfort"
         base = driver / "dynamic/base"
         base.mkdir(parents=True)
         (base / "drasi_server.empty.yaml").write_text("port: 8080\n")
-        (driver / "run_variant.sh").write_text('echo private; exit 7\n')
+        (driver / "run_variant.sh").write_text(driver_script)
         examples = self.root / "test-infra/e2e-test-framework/examples"
         examples.mkdir(parents=True)
         (examples / "server_metrics").symlink_to(ROOT / "e2e-test-framework/examples/server_metrics")
@@ -321,14 +321,52 @@ class WorkflowTests(unittest.TestCase):
                    VM_SIZE="github_ubuntu_latest", VARIANT="http_standard", ARTIFACTS_DIR=str(artifacts),
                    QUERIES="building-comfort building-comfort-floor-agg", DRASI_SERVER_BIN="/bin/false",
                    DRASI_SERVER_REF="recovery", TEST_CORE_REF="recovery", CORE_SHA="b"*40,
-                   BENCHMARK_SHA="c"*40, METRICS_ENDPOINT="http://127.0.0.1:0/metrics")
+                   BENCHMARK_SHA="c"*40, METRICS_ENDPOINT="http://127.0.0.1:0/metrics", **env)
         result = subprocess.run(["bash", "-ec", step["run"]], cwd=self.root / "test-infra", env=env,
                                 capture_output=True, text=True, check=True)
+        return result, artifacts, env
+
+    def test_recovery_smoke_uses_matching_driver_and_keeps_failure_evidence(self):
+        result, artifacts, env = self.recovery_smoke('echo private; exit 7\n')
         self.assertNotIn("private", result.stdout)
         self.assertEqual(json.loads((artifacts.parent / "suite-results.jsonl").read_text())["exit_code"], 7)
         self.assertEqual(json.loads((artifacts / "effective-config.json").read_text())["expected_reaction_ids"],
                          env["QUERIES"].split())
-        self.assertEqual(json.loads((self.root / "labels.json").read_text())["inputs"]["benchmark_sha"], "c"*40)
+        labels = json.loads((self.root / "labels.json").read_text())
+        self.assertEqual((labels["inputs"]["benchmark_sha"], labels["inputs"]["tracing"]), ("c"*40, "off"))
+        self.assertIs(json.loads((artifacts / "server_metrics/meta.json").read_text())["config"]["tracing"], False)
+
+    def test_traced_recovery_smoke_publishes_spans(self):
+        from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+        request = ExportTraceServiceRequest()
+        request.resource_spans.add().scope_spans.add().spans.add(
+            name="query.process", trace_id=b"t" * 16, span_id=b"s" * 8,
+            start_time_unix_nano=START, end_time_unix_nano=START + 1_000_000)
+        body = self.root / "export.bin"
+        body.write_bytes(request.SerializeToString())
+        # A stand-in server: it needs the tracing block in its config and exports to the receiver.
+        driver = (
+            'cfg="$(dirname "$0")/dynamic/base/drasi_server.empty.yaml"\n'
+            "grep -qx '    sampleRatio: 0.01' \"$cfg\" || exit 3\n"
+            'port=$(cat "$ARTIFACTS_DIR/server_traces/receiver.port") || exit 4\n'
+            'python3 -c "import sys, urllib.request as u; u.urlopen(u.Request('
+            "f'http://127.0.0.1:{sys.argv[1]}/v1/traces', data=open(sys.argv[2], 'rb').read(), "
+            "headers={'Content-Type': 'application/x-protobuf'}), timeout=5).read()\" \"$port\" \"$SPANS_BODY\"\n")
+        _, artifacts, _ = self.recovery_smoke(driver, KUSTO_TRACING="0.01", SERVER_TRACING="on",
+                                              TRACE_SAMPLE_RATIO="0.01", TRACE_RECEIVER_PORT="0",
+                                              SPANS_BODY=str(body))
+        self.assertEqual(json.loads((artifacts.parent / "suite-results.jsonl").read_text())["exit_code"], 0)
+        labels = self.root / "labels.json"
+        self.assertEqual(json.loads(labels.read_text())["inputs"]["tracing"], "0.01")
+        name = "runs/1/1/github_ubuntu_latest/bundle.zip"
+        archive, out = self.root / "bundle.zip", self.root / "restored"
+        handoff.pack(self.root / "suite", labels, archive, name, "0")
+        handoff.restore(archive, out, name)
+        rows = convert.convert_artifact(next(out.iterdir()), "t")
+        run, = rows["Runs"]
+        self.assertEqual((run["Tracing"], run["TraceSampleRatio"], run["SpansReceived"]), (True, 0.01, 1))
+        self.assertEqual([s["Name"] for s in rows["Spans"]], ["query.process"])
 
     def step(self, name, *, pre="", ok=True, **env):
         command = [sys.executable, "-c"] if self.steps[name].get("shell") == "python" else ["bash", "-ec"]

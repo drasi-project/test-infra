@@ -63,6 +63,15 @@ for config in "$examples/building_comfort/ci/drasi_lib/config.json" \
     mv "$config.tmp" "$config"
 done
 
+# The adaptive HTTP dispatcher sends batches of up to 10000 changes, but the HTTP
+# source accepts 1024 changes and 2 MiB per request by default. A refused batch
+# ends the source, and the run then waits for results until it times out.
+if [[ "$VARIANT" == "http_adaptive" ]]; then
+    source_config="$examples/building_comfort/dynamic/components/server/source_http.json"
+    jq '.config += {maxBatchSize: 10000, maxMessageBytes: 16777216}' "$source_config" > "$source_config.tmp"
+    mv "$source_config.tmp" "$source_config"
+fi
+
 if [[ "$MODE" == "perf" ]]; then
     exec bash "$examples/building_comfort/run_variant.sh"
 fi

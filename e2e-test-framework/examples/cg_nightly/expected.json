@@ -1,0 +1,14 @@
+{
+  "verified_with": {
+    "drasi-core": "6f033a1c88c40446bf2cbcbd2d9f3e71103a9f97",
+    "drasi-server": "27cd56699b99f3a500fb2d257f13f2e7f9764895"
+  },
+  "server": {
+    "building-comfort": "56a2b231d8635f4ad78dab5a147f467f71e996dc368833fa7f8d71b8fd61cd26",
+    "building-comfort-floor-agg": "3e028df3d4623a1ead9af98f6efc5e1e2c86fa3abcc854f981d2d48a0dafa54f"
+  },
+  "drasi_lib": {
+    "building-comfort": "fafe9cbe045882eacb09f74e091d2baa3e23208bc87021f79668d77f3648e0ca",
+    "building-comfort-floor-agg": "77fa22e7b3ed8c18da03a1bb356ffb7251f525841bccbc122cd4950e88c8946c"
+  }
+}

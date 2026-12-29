@@ -39,10 +39,19 @@ use crate::common::{HandlerPayload, HandlerRecord};
 use super::{OutputLogger, OutputLoggerResult};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct DeterminismHashOutputLoggerConfig {}
+pub struct DeterminismHashOutputLoggerConfig {
+    /// Hash only each change's result row, leaving out the envelope around it.
+    /// Envelopes carry values Drasi generates for each run (component ids,
+    /// identity namespaces, `effectiveFrom`), so a whole-payload hash differs
+    /// between runs that returned the same results. Off by default, which
+    /// keeps existing baselines valid.
+    #[serde(default)]
+    pub rows_only: bool,
+}
 
 pub struct DeterminismHashOutputLogger {
     test_run_reaction_id: TestRunReactionId,
+    rows_only: bool,
     hasher: Sha256,
     record_count: u64,
 }
@@ -51,11 +60,12 @@ impl DeterminismHashOutputLogger {
     #[allow(clippy::new_ret_no_self)]
     pub fn new(
         test_run_reaction_id: TestRunReactionId,
-        _config: &DeterminismHashOutputLoggerConfig,
+        config: &DeterminismHashOutputLoggerConfig,
     ) -> anyhow::Result<Box<dyn OutputLogger + Send + Sync>> {
         log::debug!("Creating DeterminismHashOutputLogger for {test_run_reaction_id}");
         Ok(Box::new(Self {
             test_run_reaction_id,
+            rows_only: config.rows_only,
             hasher: Sha256::new(),
             record_count: 0,
         }))
@@ -90,7 +100,12 @@ impl OutputLogger for DeterminismHashOutputLogger {
         // and how many of those land between two real records is decided by
         // tokio's scheduler. Hashing them makes the SHA host-dependent. Real
         // records use the singular `result` key, so the filter is precise.
-        let Some(canonical) = canonical_payload_bytes(record)? else {
+        let canonical = if self.rows_only {
+            canonical_row_bytes(record)?
+        } else {
+            canonical_payload_bytes(record)?
+        };
+        let Some(canonical) = canonical else {
             return Ok(());
         };
         self.hasher.update(&canonical);
@@ -118,16 +133,61 @@ impl OutputLogger for DeterminismHashOutputLogger {
 /// (the drasi-lib in-process "empty re-evaluation" heartbeat shape) are
 /// excluded from the hash — see the comment in `log_handler_record`.
 pub(crate) fn canonical_payload_bytes(record: &HandlerRecord) -> anyhow::Result<Option<Vec<u8>>> {
-    let projected: Value = match &record.payload {
-        HandlerPayload::ReactionInvocation { request_body, .. } => request_body.clone(),
-        HandlerPayload::ReactionOutput { reaction_output } => reaction_output.clone(),
-        _ => serde_json::to_value(&record.payload)?,
-    };
+    let projected = projected_payload(record)?;
     if is_empty_results_heartbeat(&projected) {
         return Ok(None);
     }
     let canonical = sort_json_keys(strip_volatile_keys(projected));
     Ok(Some(serde_json::to_vec(&canonical)?))
+}
+
+fn projected_payload(record: &HandlerRecord) -> anyhow::Result<Value> {
+    Ok(match &record.payload {
+        HandlerPayload::ReactionInvocation { request_body, .. } => request_body.clone(),
+        HandlerPayload::ReactionOutput { reaction_output } => reaction_output.clone(),
+        _ => serde_json::to_value(&record.payload)?,
+    })
+}
+
+/// The canonical bytes of the row a change carries, or `Ok(None)` for an
+/// empty-results heartbeat. A record without a recognisable row is an error, so
+/// an envelope change cannot turn into a hash that still passes.
+///
+/// The change is under `change` (gRPC), `result` (in-process) or the HTTP
+/// handler's nested `request_body`; its row is `after`, or `data` for an
+/// in-process add. A change with neither is a deletion, tagged so that it never
+/// hashes like an add of the same row.
+fn canonical_row_bytes(record: &HandlerRecord) -> anyhow::Result<Option<Vec<u8>>> {
+    let projected = projected_payload(record)?;
+    if is_empty_results_heartbeat(&projected) {
+        return Ok(None);
+    }
+    let change = ["request_body", "change", "result"]
+        .into_iter()
+        .find_map(|key| projected.get(key))
+        .unwrap_or(&projected);
+    let image = |key: &str| change.get(key).filter(|row| row.is_object()).cloned();
+    let row = image("after")
+        .or_else(|| image("data"))
+        .or_else(|| image("before").map(|row| json!({ "deleted": row })))
+        .ok_or_else(|| anyhow::anyhow!("reaction record {} has no result row", record.sequence))?;
+    let canonical = sort_json_keys(numbers_as_f64(row));
+    Ok(Some(serde_json::to_vec(&canonical)?))
+}
+
+/// Protobuf carries every number as a double while JSON keeps integers, so `4`
+/// and `4.0` have to hash alike.
+fn numbers_as_f64(value: Value) -> Value {
+    match value {
+        Value::Number(number) => number.as_f64().map_or(Value::Number(number), Value::from),
+        Value::Array(items) => Value::Array(items.into_iter().map(numbers_as_f64).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, numbers_as_f64(value)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// Keys whose values are not stable across runs and therefore must not
@@ -514,5 +574,109 @@ mod tests {
         let r = reverse.end_test_run().await.unwrap();
 
         assert_ne!(f.summary, r.summary);
+    }
+
+    async fn rows_only_summary(bodies: Vec<Value>) -> anyhow::Result<Value> {
+        let reaction_id = TestRunReactionId::new(&TestRunId::new("repo", "test", "run"), "r");
+        let config = serde_json::from_value(json!({ "rows_only": true }))?;
+        let mut logger = DeterminismHashOutputLogger::new(reaction_id, &config)?;
+        for (sequence, request_body) in bodies.into_iter().enumerate() {
+            let record = make_record(
+                sequence as u64,
+                HandlerPayload::ReactionInvocation {
+                    reaction_type: "Grpc".into(),
+                    query_id: "unknown".into(),
+                    request_method: "POST".into(),
+                    request_path: "/".into(),
+                    request_body,
+                    headers: Default::default(),
+                },
+            );
+            logger.log_handler_record(&record).await?;
+        }
+        Ok(logger.end_test_run().await?.summary.unwrap())
+    }
+
+    fn grpc_change(component: &str, after: Value) -> Value {
+        json!({
+            "output": { "alias": "q", "component": component, "port": "out" },
+            "change": {
+                "operation": "REPLACE",
+                "identity": { "namespace": format!("drasi.output/{component}"), "id": "e1" },
+                "before": { "RoomId": "R1", "Count": 3.0 },
+                "after": after,
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn rows_only_hash_ignores_per_run_ids_and_transport_envelope() {
+        let grpc_run_1 = grpc_change("component-1", json!({ "RoomId": "R1", "Count": 4.0 }));
+        let grpc_run_2 = grpc_change("component-2", json!({ "RoomId": "R1", "Count": 4.0 }));
+        // The HTTP handler nests the notification, and JSON keeps integers.
+        let http = json!({
+            "query_id": "q",
+            "reaction_type": "unknown",
+            "request_body": {
+                "operation": "REPLACE",
+                "effectiveFrom": 1_798_501_077_831_u64,
+                "identity": { "namespace": "drasi.output/component-3", "id": "e1" },
+                "before": { "RoomId": "R1", "Count": 3 },
+                "after": { "RoomId": "R1", "Count": 4 },
+            },
+        });
+        let in_process = json!({
+            "query_id": "q",
+            "result": {
+                "type": "UPDATE",
+                "row_signature": 7,
+                "before": { "RoomId": "R1", "Count": 3 },
+                "after": { "RoomId": "R1", "Count": 4 },
+            },
+        });
+
+        let expected = rows_only_summary(vec![grpc_run_1]).await.unwrap();
+        for body in [grpc_run_2, http, in_process] {
+            assert_eq!(rows_only_summary(vec![body]).await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn rows_only_hash_changes_with_row_values_order_and_deletion() {
+        let row = |count: f64| json!({ "RoomId": "R1", "Count": count });
+        let added =
+            |count| json!({ "query_id": "q", "result": { "type": "ADD", "data": row(count) } });
+        let deleted = |count| json!({ "query_id": "q", "result": { "type": "DELETE", "before": row(count) } });
+
+        let expected = rows_only_summary(vec![added(1.0), added(2.0)])
+            .await
+            .unwrap();
+        for bodies in [
+            vec![added(1.0), added(2.5)],
+            vec![added(2.0), added(1.0)],
+            vec![added(1.0), deleted(2.0)],
+        ] {
+            assert_ne!(rows_only_summary(bodies).await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn rows_only_rejects_a_record_without_a_row() {
+        let error = rows_only_summary(vec![json!({ "query_id": "q", "unexpected": 1 })])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no result row"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn rows_only_skips_empty_results_heartbeats() {
+        let data = json!({ "query_id": "q", "result": { "type": "ADD", "data": { "v": 1 } } });
+        let heartbeat = json!({ "query_id": "q", "results": [] });
+        assert_eq!(
+            rows_only_summary(vec![heartbeat, data.clone()])
+                .await
+                .unwrap(),
+            rows_only_summary(vec![data]).await.unwrap()
+        );
     }
 }

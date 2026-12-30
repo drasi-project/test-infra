@@ -22,6 +22,7 @@ set +a
 DRASI_SERVER_VERSION="${DRASI_SERVER_VERSION:-}"
 DRASI_SERVER_REPO="${DRASI_SERVER_REPO:-}"
 DRASI_SERVER_REF="${DRASI_SERVER_REF:-}"
+DRASI_CORE_REF="${DRASI_CORE_REF:-}"
 # Naming either a repo or a ref means "build and test this code"; an unset repo
 # falls back to the canonical one but still builds from source when a ref is set.
 DRASI_REPO_EXPLICIT="$DRASI_SERVER_REPO"
@@ -59,11 +60,11 @@ JQ_LIB_DIR="$(dirname "$libjq_so")"
 if ! command -v rustup >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 --fail --show-error --silent \
         https://sh.rustup.rs |
-        sh -s -- -y --profile minimal --default-toolchain 1.88.0
+        sh -s -- -y --profile minimal --default-toolchain 1.95.0
 fi
 
 source "$HOME/.cargo/env"
-rustup toolchain install 1.88.0 --profile minimal
+rustup toolchain install 1.95.0 --profile minimal
 
 mkdir -p "$ARTIFACTS_DIR" "$SUITE_WORK_DIR"
 if [[ "$needs_drasi_server" == "true" ]]; then
@@ -100,10 +101,46 @@ jq -n \
         azure: $instance
     }' > "$metadata_json"
 
+# The workspace and drasi-server look for drasi-core in a sibling folder.
+SOURCES_DIR="$(dirname "$WORKSPACE")"
+
+checkout_drasi_core() {
+    local repo_url="https://github.com/drasi-project/drasi-core.git"
+    local core_dir="$SOURCES_DIR/drasi-core"
+
+    rm -rf "$core_dir"
+    git clone --filter=blob:none --no-checkout "$repo_url" "$core_dir"
+    # A branch name resolves to the remote branch; a tag or SHA is used as is.
+    git -C "$core_dir" checkout --detach "origin/$DRASI_CORE_REF" 2>/dev/null ||
+        git -C "$core_dir" checkout --detach "$DRASI_CORE_REF"
+    git -C "$core_dir" rev-parse HEAD | tee "$ARTIFACTS_DIR/drasi-core.sha"
+}
+
+# The published plugins are built from another drasi-core, so build the ones the
+# base configs list, plus the query plugin. run_dynamic.sh loads the plugins/
+# folder next to the server and then installs none from the registry.
+# One plugin per cargo call: built together they can export the same entry points.
+build_plugins() {
+    local plugins_dir plugin
+    plugins_dir="$(dirname "$DRASI_SERVER_BIN")/plugins"
+    mkdir -p "$plugins_dir"
+    for plugin in \
+        drasi-continuous-model-query \
+        drasi-source-http drasi-source-grpc \
+        drasi-reaction-http drasi-reaction-grpc \
+        drasi-reaction-log drasi-reaction-sse
+    do
+        ( cd "$SOURCES_DIR/drasi-core" &&
+            cargo build --release --locked --lib -p "$plugin" --features "$plugin/dynamic-plugin" )
+        cp "$CARGO_TARGET_DIR/release/lib${plugin//-/_}.so" "$plugins_dir/"
+    done
+}
+
 build_drasi_server_from_source() {
     local ref="$DRASI_SERVER_REF"
     local repo_url="https://github.com/${DRASI_REPO}.git"
-    local src_dir="$SUITE_WORK_DIR/drasi-server-src"
+    # Next to the drasi-core checkout, which its Cargo.toml refers to.
+    local src_dir="$SOURCES_DIR/drasi-server"
 
     rm -rf "$src_dir"
     if [[ -n "$ref" ]]; then
@@ -124,6 +161,7 @@ build_drasi_server_from_source() {
     local built_sha
     built_sha="$(git -C "$src_dir" rev-parse --short HEAD 2>/dev/null || echo unknown)"
     echo "Checked out $DRASI_REPO ($built_sha)"
+    git -C "$src_dir" rev-parse HEAD > "$ARTIFACTS_DIR/drasi-server.sha"
 
     # The clone carries its own rust-toolchain.toml, so rustup auto-fetches the
     # toolchain drasi-server pins when cargo runs inside $src_dir.
@@ -132,9 +170,10 @@ build_drasi_server_from_source() {
         ( cd "$src_dir" && cargo build --release )
     fi
 
-    local built_bin="$src_dir/target/release/drasi-server"
+    local target_dir="${CARGO_TARGET_DIR:-$src_dir/target}"
+    local built_bin="$target_dir/release/drasi-server"
     if [[ ! -x "$built_bin" ]]; then
-        built_bin="$(find "$src_dir/target/release" -maxdepth 1 -type f -name 'drasi-server*' -perm -u+x 2>/dev/null | head -n1)"
+        built_bin="$(find "$target_dir/release" -maxdepth 1 -type f -name 'drasi-server*' -perm -u+x 2>/dev/null | head -n1)"
     fi
     [[ -n "$built_bin" && -x "$built_bin" ]] || {
         echo "ERROR: cargo build did not produce a drasi-server binary" >&2
@@ -164,6 +203,15 @@ download_drasi_server_release() {
     chmod +x "$DRASI_SERVER_BIN"
 }
 
+# The lockfiles record drasi-core's dependencies, so they can be stale for a
+# chosen drasi-core. One target folder lets the builds share what they compiled.
+test_service_locked=(--locked)
+if [[ -n "$DRASI_CORE_REF" ]]; then
+    checkout_drasi_core
+    export CARGO_TARGET_DIR="$SOURCES_DIR/target"
+    test_service_locked=()
+fi
+
 if [[ "$needs_drasi_server" == "true" ]]; then
     # Naming a repo and/or a ref selects the source build ("test this code");
     # otherwise download the release binary (default, comparable time series).
@@ -175,8 +223,17 @@ if [[ "$needs_drasi_server" == "true" ]]; then
 fi
 
 cd "$WORKSPACE/e2e-test-framework"
-cargo build --release --locked --manifest-path test-service/Cargo.toml
-export TEST_SERVICE_BIN="$WORKSPACE/e2e-test-framework/target/release/test-service"
+cargo build --release "${test_service_locked[@]}" --manifest-path test-service/Cargo.toml
+export TEST_SERVICE_BIN="${CARGO_TARGET_DIR:-$WORKSPACE/e2e-test-framework/target}/release/test-service"
+
+if [[ -n "$DRASI_CORE_REF" ]]; then
+    if [[ "$needs_drasi_server" == "true" ]]; then
+        build_plugins
+    fi
+    # The scenario's own hashes are from the old architecture; cg_nightly has the
+    # ones for this architecture and wraps the same scenario.
+    export RUN_SCRIPT="$WORKSPACE/e2e-test-framework/examples/cg_nightly/run_variant.sh"
+fi
 
 cd "$WORKSPACE"
 bash e2e-test-framework/examples/building_comfort/dynamic/run_test_suite.sh

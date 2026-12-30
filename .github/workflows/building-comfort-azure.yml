@@ -42,11 +42,11 @@ on:
       drasi_lib:
         description: "drasi_lib (embedded, in-process)"
         type: boolean
-        default: true
+        default: false
       http_standard:
         description: "http_standard (HTTP, REST-applied)"
         type: boolean
-        default: true
+        default: false
       http_adaptive:
         description: "http_adaptive (HTTP, server adaptiveEnabled)"
         type: boolean
@@ -54,11 +54,11 @@ on:
       grpc_standard:
         description: "grpc_standard (gRPC, REST-applied)"
         type: boolean
-        default: true
+        default: false
       grpc_adaptive:
         description: "grpc_adaptive (gRPC adaptive dispatcher)"
         type: boolean
-        default: false
+        default: true
 
       # --- Query selection (deselect to drop that query AND its subscribing
       #     reaction from both the server and the test-service). Deselect one
@@ -122,7 +122,13 @@ on:
       drasi_server_ref:
         description: "drasi-server branch/tag/SHA to BUILD from source. Empty with a repo set = that repo's default branch; empty with no repo = download a release."
         required: false
-        default: ""
+        default: "main-cg"
+      # drasi-server and test-service use drasi-core as a sibling folder, so a
+      # source build needs both refs, and builds the plugins from this one too.
+      drasi_core_ref:
+        description: "drasi-core branch/tag/SHA to BUILD from source, together with drasi_server_ref. Try 6f033a1c88c40446bf2cbcbd2d9f3e71103a9f97 for the code before the persistence fixes."
+        required: false
+        default: "persistence-perf-investigation"
       timeout_minutes:
         description: "Max minutes to wait for the test to finish."
         required: false
@@ -204,6 +210,7 @@ jobs:
           IN_SERVER_VERSION: ${{ inputs.drasi_server_version }}
           IN_SERVER_REPO: ${{ inputs.drasi_server_repo }}
           IN_SERVER_REF: ${{ inputs.drasi_server_ref }}
+          IN_CORE_REF: ${{ inputs.drasi_core_ref }}
           IN_BATCHING_SPEED: ${{ inputs.batching_speed }}
           IN_QUERY_TUNING: ${{ inputs.query_tuning }}
           IN_PERSIST_INDEX: ${{ inputs.persist_index }}
@@ -270,6 +277,14 @@ jobs:
           }
           [[ -z "$IN_SERVER_REF" || "$IN_SERVER_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || {
             echo "drasi_server_ref contains unsupported characters" >&2
+            exit 1
+          }
+          [[ -z "$IN_CORE_REF" || "$IN_CORE_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || {
+            echo "drasi_core_ref contains unsupported characters" >&2
+            exit 1
+          }
+          [[ -z "$IN_CORE_REF" || -n "$IN_SERVER_REF$IN_SERVER_REPO" ]] || {
+            echo "drasi_core_ref needs drasi_server_ref or drasi_server_repo: a released server has its own drasi-core" >&2
             exit 1
           }
           case "$os_disk_type" in
@@ -362,6 +377,7 @@ jobs:
             echo "DRASI_SERVER_VERSION=$IN_SERVER_VERSION"
             echo "DRASI_SERVER_REPO=$IN_SERVER_REPO"
             echo "DRASI_SERVER_REF=$IN_SERVER_REF"
+            echo "DRASI_CORE_REF=$IN_CORE_REF"
             echo "BATCHING_SPEED=${IN_BATCHING_SPEED:-10000}"
             echo "QUERY_TUNING=${IN_QUERY_TUNING:-10000}"
             echo "PERSIST_INDEX=${IN_PERSIST_INDEX:-false}"
@@ -455,6 +471,7 @@ jobs:
             printf 'DRASI_SERVER_VERSION=%q\n' "$DRASI_SERVER_VERSION"
             printf 'DRASI_SERVER_REPO=%q\n' "$DRASI_SERVER_REPO"
             printf 'DRASI_SERVER_REF=%q\n' "$DRASI_SERVER_REF"
+            printf 'DRASI_CORE_REF=%q\n' "$DRASI_CORE_REF"
             printf 'BATCHING_SPEED=%q\n' "$BATCHING_SPEED"
             printf 'QUERY_TUNING=%q\n' "$QUERY_TUNING"
             printf 'PERSIST_INDEX=%q\n' "$PERSIST_INDEX"
@@ -585,6 +602,14 @@ jobs:
             echo "| VM size | \`${VM_SIZE:-unavailable}\` |"
             echo "| OS disk type | \`${OS_DISK_TYPE:-unavailable}\` |"
             echo "| OS disk size | \`${OS_DISK_SIZE_GB:-unavailable} GB\` |"
+            echo "| Persistent index | \`${PERSIST_INDEX:-unavailable}\` |"
+            echo "| Durable state store | \`${STATE_STORE:-unavailable}\` |"
+            for repo in core server; do
+              sha_file="$LOCAL_ARTIFACTS_DIR/drasi-$repo.sha"
+              [[ ! -s "$sha_file" ]] || echo "| drasi-$repo | \`$(cat "$sha_file")\` |"
+            done
+            echo
+            python3 e2e-test-framework/examples/cg_nightly/end_to_end.py "$LOCAL_ARTIFACTS_DIR" || true
             echo
           } > "$combined_summary"
 
@@ -616,6 +641,17 @@ jobs:
             echo "The remote test failed with exit code $TEST_EXIT_CODE" >&2
             exit "$TEST_EXIT_CODE"
           fi
+
+      # A source build plus the test can outlive the first login. Without a new
+      # one the VM could not be deleted.
+      - name: Log in to Azure again for cleanup
+        if: always()
+        continue-on-error: true
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Delete per-run Azure resources
         if: always()

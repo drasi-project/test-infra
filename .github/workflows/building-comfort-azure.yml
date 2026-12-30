@@ -126,7 +126,7 @@ on:
       # drasi-server and test-service use drasi-core as a sibling folder, so a
       # source build needs both refs, and builds the plugins from this one too.
       drasi_core_ref:
-        description: "drasi-core branch/tag/SHA to BUILD from source, together with drasi_server_ref. Try 6f033a1c88c40446bf2cbcbd2d9f3e71103a9f97 for the code before the persistence fixes."
+        description: "drasi-core branch/tag/SHA to BUILD from source, together with drasi_server_ref."
         required: false
         default: "persistence-perf-investigation"
       timeout_minutes:
